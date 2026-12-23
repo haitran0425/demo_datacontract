@@ -1,0 +1,103 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-bronze-product-product
+name: bronze_product_product_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Raw Odoo product variant records ingested hourly from PostgreSQL into Iceberg Bronze.
+  usage: Upstream source for iceberg.silver.product_product and Bronze schema-drift enforcement.
+  limitations: Joins with product_template downstream to enrich catalog names and list prices.
+servers:
+  - server: odoo-postgres
+    type: postgres
+    environment: production
+    host: db
+    port: 5432
+    database: "${ODOO_DATABASE:-odoo_db}"
+    schema: public
+  - server: trino-bronze
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: bronze
+schema:
+  - name: product_product
+    physicalName: product_product
+    physicalType: table
+    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo primary key for product.product.
+      - name: product_tmpl_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Foreign key to product_template.id.
+      - name: default_code
+        logicalType: string
+        physicalType: string
+        description: Product variant SKU code.
+      - name: barcode
+        logicalType: string
+        physicalType: string
+        description: Product variant barcode (nullable).
+      - name: active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active variant flag.
+      - name: create_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source creation timestamp (UTC wall-clock).
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        required: true
+        description: Source last modification timestamp used for incremental lookback windows.
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: product_product.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+roles:
+  - role: fn_bronze_read
+    access: read
+    description: Read access to iceberg.bronze tables via Trino.
+  - role: fn_bronze_write
+    access: write
+    description: Write access to iceberg.bronze tables.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: bronze_columns_mode
+    value: evolve
+  - property: bronze_data_type_mode
+    value: freeze
+  - property: bronze_missing_columns_mode
+    value: freeze
+  - property: bronze_quarantine_enabled
+    value: true
+  - property: bronze_quarantine_table
+    value: iceberg.quarantine.bronze_dead_letter

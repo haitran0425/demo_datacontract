@@ -1,0 +1,131 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-bronze-sale-order-line
+name: bronze_sale_order_line_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Raw Odoo sales order lines ingested hourly from PostgreSQL into Iceberg Bronze.
+  usage: Upstream source for iceberg.silver.sale_order_line and Bronze schema-drift enforcement.
+  limitations: Includes section/note display lines alongside product lines; filtered downstream.
+servers:
+  - server: odoo-postgres
+    type: postgres
+    environment: production
+    host: db
+    port: 5432
+    database: "${ODOO_DATABASE:-odoo_db}"
+    schema: public
+  - server: trino-bronze
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: bronze
+schema:
+  - name: sale_order_line
+    physicalName: sale_order_line
+    physicalType: table
+    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo primary key for sale.order.line.
+      - name: order_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Foreign key to sale_order.id.
+      - name: product_id
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to product_product.id (nullable on section/note lines).
+      - name: order_partner_id
+        logicalType: integer
+        physicalType: int
+        description: Denormalized partner identifier from parent order.
+      - name: company_id
+        logicalType: integer
+        physicalType: int
+        description: Odoo company identifier.
+      - name: currency_id
+        logicalType: integer
+        physicalType: int
+        description: Line currency identifier.
+      - name: state
+        logicalType: string
+        physicalType: string
+        description: Order line lifecycle status (draft, sent, sale, cancel).
+      - name: product_uom_qty
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Ordered quantity in unit of measure.
+      - name: price_unit
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Transaction unit price.
+      - name: discount
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Line discount percentage (0-100).
+      - name: price_subtotal
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Line subtotal excluding tax.
+      - name: price_total
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Line total including tax.
+      - name: create_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source creation timestamp (UTC wall-clock).
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        required: true
+        description: Source last modification timestamp used for incremental lookback windows.
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: sale_order_line.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+roles:
+  - role: fn_bronze_read
+    access: read
+    description: Read access to iceberg.bronze tables via Trino.
+  - role: fn_bronze_write
+    access: write
+    description: Write access to iceberg.bronze tables.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: bronze_columns_mode
+    value: evolve
+  - property: bronze_data_type_mode
+    value: freeze
+  - property: bronze_missing_columns_mode
+    value: freeze
+  - property: bronze_quarantine_enabled
+    value: true
+  - property: bronze_quarantine_table
+    value: iceberg.quarantine.bronze_dead_letter

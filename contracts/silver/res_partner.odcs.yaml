@@ -1,0 +1,132 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-silver-res-partner
+name: silver_res_partner_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Cleansed and deduplicated Odoo partner change-log (unique per id + write_date) in Iceberg Silver.
+  usage: Feeds Gold dim_customer SCD Type 2 timeline and governed analyst queries via Trino.
+  limitations: Contains customer PII (email, phone) masked dynamically by Apache Ranger for fn_pii_masked roles.
+servers:
+  - server: trino-silver
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: silver
+schema:
+  - name: res_partner
+    physicalName: res_partner
+    physicalType: table
+    description: Cleansed partner history table partitioned by hours(write_date). Key columns and PII columns are contracted below.
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo partner ID.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        description: Source partner version timestamp.
+      - name: name
+        logicalType: string
+        physicalType: string
+        description: Trimmed partner display name.
+      - name: complete_name
+        logicalType: string
+        physicalType: string
+        description: Trimmed full partner name.
+      - name: email
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags: ["PII_Hash"]
+        description: Customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
+      - name: email_normalized
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags: ["PII_Hash"]
+        description: Normalized customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
+      - name: phone
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags: ["PII_ShowLast4"]
+        description: Customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
+      - name: phone_sanitized
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags: ["PII_ShowLast4"]
+        description: Sanitized customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
+      - name: active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active partner flag.
+      - name: is_company
+        logicalType: boolean
+        physicalType: boolean
+        description: Company indicator flag.
+      - name: _processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Logical hourly batch timestamp.
+      - name: _record_hash
+        logicalType: string
+        physicalType: string
+        required: true
+        description: SHA-256 hash of (id, write_date).
+    quality:
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_res_partner_email_completeness
+        description: ">=90% of res_partner rows have a non-null email containing '@'."
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_res_partner_phone_format
+        description: Non-null phone numbers match valid phone formatting characters.
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: res_partner.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Silver dbt models, WAP execution, and PII governance bindings.
+roles:
+  - role: fn_silver_read
+    access: read
+    description: Read access to iceberg.silver tables via Trino.
+  - role: fn_pii_masked
+    access: read
+    description: Subject to Ranger tag-based masking on PII_Hash and PII_ShowLast4 columns.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: false
+  - property: dbt_on_schema_change
+    value: append_new_columns

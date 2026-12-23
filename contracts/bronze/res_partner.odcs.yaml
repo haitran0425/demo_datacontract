@@ -1,0 +1,126 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-bronze-res-partner
+name: bronze_res_partner_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Raw Odoo partner/customer master records ingested hourly from PostgreSQL into Iceberg Bronze.
+  usage: Upstream source for iceberg.silver.res_partner and Bronze schema-drift enforcement.
+  limitations: Contains raw customer contact attributes; direct BI access is restricted to engineers.
+servers:
+  - server: odoo-postgres
+    type: postgres
+    environment: production
+    host: db
+    port: 5432
+    database: "${ODOO_DATABASE:-odoo_db}"
+    schema: public
+  - server: trino-bronze
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: bronze
+schema:
+  - name: res_partner
+    physicalName: res_partner
+    physicalType: table
+    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo primary key for res.partner.
+      - name: name
+        logicalType: string
+        physicalType: string
+        description: Partner short display name.
+      - name: complete_name
+        logicalType: string
+        physicalType: string
+        description: Full hierarchical display name.
+      - name: parent_id
+        logicalType: integer
+        physicalType: int
+        description: Parent company partner identifier.
+      - name: commercial_partner_id
+        logicalType: integer
+        physicalType: int
+        description: Top-level commercial entity identifier.
+      - name: company_id
+        logicalType: integer
+        physicalType: int
+        description: Odoo company identifier.
+      - name: country_id
+        logicalType: integer
+        physicalType: int
+        description: Country lookup identifier.
+      - name: is_company
+        logicalType: boolean
+        physicalType: boolean
+        description: True when the partner represents a company.
+      - name: active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active partner flag.
+      - name: customer_rank
+        logicalType: integer
+        physicalType: int
+        description: Odoo customer activity rank.
+      - name: supplier_rank
+        logicalType: integer
+        physicalType: int
+        description: Odoo supplier activity rank.
+      - name: create_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source creation timestamp (UTC wall-clock).
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        required: true
+        description: Source last modification timestamp used for incremental lookback windows.
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: res_partner.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+roles:
+  - role: fn_bronze_read
+    access: read
+    description: Read access to iceberg.bronze tables via Trino.
+  - role: fn_bronze_write
+    access: write
+    description: Write access to iceberg.bronze tables.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: bronze_columns_mode
+    value: evolve
+  - property: bronze_data_type_mode
+    value: freeze
+  - property: bronze_missing_columns_mode
+    value: freeze
+  - property: bronze_quarantine_enabled
+    value: true
+  - property: bronze_quarantine_table
+    value: iceberg.quarantine.bronze_dead_letter

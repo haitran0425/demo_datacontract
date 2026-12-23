@@ -1,0 +1,117 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-silver-sale-order
+name: silver_sale_order_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Cleansed and deduplicated Odoo sales order change-log (unique per id + write_date) in Iceberg Silver.
+  usage: Feeds Gold dim_date, fact_sales, and fact_product_sales; subject to Ranger confirmed-order row filter for analysts.
+  limitations: Monetary fields are normalized to decimal(16,2).
+servers:
+  - server: trino-silver
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: silver
+schema:
+  - name: sale_order
+    physicalName: sale_order
+    physicalType: table
+    description: Cleansed sales order change-log partitioned by hours(write_date).
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo sales order ID.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        description: Source order version timestamp.
+      - name: partner_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Foreign key to res_partner.id.
+      - name: order_name
+        logicalType: string
+        physicalType: string
+        description: Cleaned human-readable order number.
+      - name: state
+        logicalType: string
+        physicalType: string
+        required: true
+        description: Order lifecycle status (draft, sent, sale, cancel); used by Ranger row-level filter.
+      - name: date_order
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Order creation/confirmation timestamp.
+      - name: amount_untaxed
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order subtotal excluding tax.
+      - name: amount_tax
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order tax amount.
+      - name: amount_total
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order total including tax.
+      - name: _processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Logical hourly batch timestamp.
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_sale_order_validity
+        description: "sale_order.state must be one of ('draft', 'sent', 'sale', 'cancel')."
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_sale_order_line_reconciliation
+        description: ">=90% of orders satisfy ABS(order.amount_total - SUM(line.price_total)) <= 0.01."
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: sale_order.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Silver dbt models and WAP execution.
+roles:
+  - role: fn_silver_read
+    access: read
+    description: Read access to iceberg.silver tables via Trino.
+  - role: fn_fact_sale_order_confirmed_only
+    access: read
+    description: Row-level filter restricting silver.sale_order to state = 'sale'.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: false
+  - property: dbt_on_schema_change
+    value: append_new_columns

@@ -1,0 +1,98 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-silver-product-product
+name: silver_product_product_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Cleansed and deduplicated Odoo product variant change-log (unique per id + write_date) in Iceberg Silver.
+  usage: Feeds Gold dim_product SCD Type 2 timeline together with silver.product_template.
+  limitations: Standard price JSON is parsed for company key '1' into standard_price_num.
+servers:
+  - server: trino-silver
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: silver
+schema:
+  - name: product_product
+    physicalName: product_product
+    physicalType: table
+    description: Cleansed product variant change-log partitioned by hours(write_date).
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo product variant ID.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        description: Source variant version timestamp.
+      - name: product_tmpl_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Foreign key to product_template.id.
+      - name: default_code
+        logicalType: string
+        physicalType: string
+        description: Cleaned variant SKU code.
+      - name: barcode
+        logicalType: string
+        physicalType: string
+        description: Cleaned variant barcode.
+      - name: weight
+        logicalType: number
+        physicalType: decimal(16,4)
+        description: Variant weight.
+      - name: volume
+        logicalType: number
+        physicalType: decimal(16,4)
+        description: Variant volume.
+      - name: active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active variant flag.
+      - name: _processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Logical hourly batch timestamp.
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: product_product.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Silver dbt models and WAP execution.
+roles:
+  - role: fn_silver_read
+    access: read
+    description: Read access to iceberg.silver tables via Trino.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: false
+  - property: dbt_on_schema_change
+    value: append_new_columns

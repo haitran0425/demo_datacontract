@@ -1,0 +1,176 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-gold-dim-product
+name: gold_dim_product_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: sales-analytics-gold
+description:
+  purpose: Conformed SCD Type 2 product dimension intersecting product_product variant and product_template timelines.
+  usage: Joined as-of order date by fact_product_sales to provide historical product catalog attributes.
+  limitations: Incremental SQL emits transient _is_deleted column consumed by merge_with_delete.sql, so dbt build-time contract enforcement is disabled on this model while Iceberg table schema and dbt tests enforce integrity.
+servers:
+  - server: trino-gold
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: gold
+schema:
+  - name: dim_product
+    physicalName: dim_product
+    physicalType: table
+    description: SCD2 over both product_product and product_template (intersection of the two write_date-ordered timelines), deterministic surrogate key product_key derived from (product_id, variant write_date, template write_date); atomically deletes obsolete pairs via merge_delete_column.
+    properties:
+      - name: product_key
+        logicalType: string
+        physicalType: string
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        unique: true
+        description: Deterministic MD5 surrogate key of (product_id, variant write_date, template write_date); '-1' for the unknown product row.
+      - name: product_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Natural business key from Odoo product_product.id (-1 for unknown).
+      - name: product_template_id
+        logicalType: integer
+        physicalType: int
+        description: Parent product template ID (from Odoo product_product.product_tmpl_id).
+      - name: product_name
+        logicalType: string
+        physicalType: string
+        description: Cleaned English product name from product_template.
+      - name: sku
+        logicalType: string
+        physicalType: string
+        description: Product variant SKU (from Odoo product_product.default_code).
+      - name: barcode
+        logicalType: string
+        physicalType: string
+        description: Barcode from product_product; NULL is preserved.
+      - name: product_type
+        logicalType: string
+        physicalType: string
+        description: Product classification (e.g. consu, service, combo; from product_template.type).
+      - name: list_price
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Template base catalogue price (latest template version with template_write_date < valid_to); transaction prices remain in facts.
+      - name: weight
+        logicalType: number
+        physicalType: decimal(16,4)
+        description: Variant weight from product_product.
+      - name: volume
+        logicalType: number
+        physicalType: decimal(16,4)
+        description: Variant volume from product_product.
+      - name: is_active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active variant flag (from product_product.active).
+      - name: is_sellable
+        logicalType: boolean
+        physicalType: boolean
+        description: Can-be-sold flag (from product_template.sale_ok).
+      - name: is_purchasable
+        logicalType: boolean
+        physicalType: boolean
+        description: Can-be-purchased flag (from product_template.purchase_ok).
+      - name: template_write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source product_template write_date applied to this variant interval; prevents late template versions from overwriting newer values.
+      - name: valid_from
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Start of SCD2 validity interval.
+      - name: valid_to
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: End of SCD2 validity interval ('9999-12-31 23:59:59' for current version).
+      - name: is_current
+        logicalType: boolean
+        physicalType: boolean
+        required: true
+        description: True for the latest active SCD2 version of each product_id.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source product_product version timestamp; unchanged when Gold closes valid_to.
+      - name: source_processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Latest logical hourly batch timestamp across variant and template inputs.
+      - name: source_ingestion_ts
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical Bronze ingestion timestamp of the variant version.
+      - name: source_ingestion_run_id
+        logicalType: string
+        physicalType: string
+        description: Airflow run identifier that ingested the variant version.
+      - name: silver_processed_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when Silver processed the variant version.
+      - name: silver_model_name
+        logicalType: string
+        physicalType: string
+        description: Upstream Silver model name ('product_product' or 'dim_product' for unknown row).
+      - name: _lakehouse_created_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC dbt run start when this Gold version key was first inserted; preserved on updates.
+      - name: _lakehouse_updated_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC dbt run start when this row was last written (inserted, modified, or closed).
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_dim_product_scd2_integrity
+        description: valid_from < valid_to, no overlapping intervals, exactly 1 is_current row per product_id, and '-1' unknown row exists.
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_dim_product_active_catalog
+        description: Active and sellable products have non-null product_name and list_price > 0.
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: dim_product.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: bi_lead
+    role: Data Owner
+    description: Gold Security Zone administrator and BI product owner.
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns dbt Gold SCD2 pipeline and Iceberg WAP publishing.
+roles:
+  - role: fn_gold_read
+    access: read
+    description: Read access to iceberg.gold dimensions and facts via Trino.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: false
+  - property: dbt_on_schema_change
+    value: ignore

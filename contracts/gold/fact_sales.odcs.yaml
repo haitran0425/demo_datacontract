@@ -1,0 +1,168 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-gold-fact-sales
+name: gold_fact_sales_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: sales-analytics-gold
+description:
+  purpose: Accumulating snapshot fact table at order grain (1 row per order_id) tracking revenue and lifecycle milestones.
+  usage: Primary BI source for order volume, revenue totals, and order funnel milestones (draft -> sent -> sale -> cancel).
+  limitations: Analysts with fn_fact_sale_order_confirmed_only see only confirmed orders (order_state = 'sale') via Apache Ranger row filter.
+servers:
+  - server: trino-gold
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: gold
+schema:
+  - name: fact_sales
+    physicalName: fact_sales
+    physicalType: table
+    description: Order-grain accumulating snapshot fact table with conformed surrogate keys to dim_date and dim_customer.
+    properties:
+      - name: order_id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        unique: true
+        description: Degenerate primary key from Odoo sale_order.id.
+      - name: order_number
+        logicalType: string
+        physicalType: string
+        description: Human-readable sales order number (e.g. S00144; from Odoo sale_order.name).
+      - name: date_key
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: FK to dim_date.date_key (-1 when unknown).
+        relationships:
+          - type: foreignKey
+            to: dim_date.date_key
+      - name: customer_key
+        logicalType: string
+        physicalType: string
+        required: true
+        description: Surrogate FK to dim_customer.customer_key resolved as-of date_order ('-1' when unknown).
+        relationships:
+          - type: foreignKey
+            to: dim_customer.customer_key
+      - name: customer_id
+        logicalType: integer
+        physicalType: int
+        description: Natural customer ID from Odoo sale_order.partner_id.
+      - name: order_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Sales order date timestamp from Odoo sale_order.date_order.
+      - name: order_state
+        logicalType: string
+        physicalType: string
+        description: Current order lifecycle state (draft, sent, sale, cancel); used by Ranger row-level filter.
+      - name: order_count
+        logicalType: integer
+        physicalType: int
+        description: Constant measure (1 per order row).
+      - name: subtotal_amount
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order subtotal excluding tax (from sale_order.amount_untaxed).
+      - name: tax_amount
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order tax amount (from sale_order.amount_tax).
+      - name: total_amount
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order total including tax (from sale_order.amount_total).
+      - name: draft_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order was created in draft state.
+      - name: sent_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order or its lines reached sent state.
+      - name: sale_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order or its lines reached confirmed sale state.
+      - name: cancelled_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order or its lines reached cancel state.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        required: true
+        description: Source sale_order write_date of the current fact version; recovered for affected legacy rows.
+      - name: source_ingestion_run_id
+        logicalType: string
+        physicalType: string
+        description: Airflow run identifier of the winning source event.
+      - name: source_processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp of the winning source event.
+      - name: source_ingestion_ts
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical Bronze ingestion timestamp of the winning source event.
+      - name: silver_processed_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when Silver processed the winning source event.
+      - name: silver_model_name
+        logicalType: string
+        physicalType: string
+        description: Upstream Silver model name ('sale_order').
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_fact_sales_amounts
+        description: "subtotal_amount >= 0, tax_amount >= 0, and ABS((subtotal_amount + tax_amount) - total_amount) <= 0.01."
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_fact_sales_unknown_rate
+        description: "Fallback rate to unknown date_key (-1) or customer_key ('-1') is < 5%."
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: fact_sales.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: bi_lead
+    role: Data Owner
+    description: Gold Security Zone administrator and BI product owner.
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns dbt Gold fact transformations and Iceberg WAP publishing.
+roles:
+  - role: fn_gold_read
+    access: read
+    description: Read access to iceberg.gold dimensions and facts via Trino.
+  - role: fn_fact_sale_order_confirmed_only
+    access: read
+    description: Row-level filter restricting fact_sales to order_state = 'sale'.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: true
+  - property: dbt_on_schema_change
+    value: fail

@@ -1,0 +1,103 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-silver-product-template
+name: silver_product_template_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Cleansed and deduplicated Odoo product template change-log (unique per id + write_date) in Iceberg Silver.
+  usage: Feeds Gold dim_product SCD Type 2 timeline with normalized English product names and catalogue list prices.
+  limitations: Extracts English name ('$.en_US') from Odoo multilingual JSON field.
+servers:
+  - server: trino-silver
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: silver
+schema:
+  - name: product_template
+    physicalName: product_template
+    physicalType: table
+    description: Cleansed product template change-log partitioned by hours(write_date).
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo product template ID.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        description: Source template version timestamp.
+      - name: product_name_clean
+        logicalType: string
+        physicalType: string
+        description: Cleaned English product name extracted from JSON name.
+      - name: type
+        logicalType: string
+        physicalType: string
+        description: Product type classification (consu, service, combo).
+      - name: list_price
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Template base catalogue list price (>= 0).
+      - name: sale_ok
+        logicalType: boolean
+        physicalType: boolean
+        description: Can-be-sold flag.
+      - name: purchase_ok
+        logicalType: boolean
+        physicalType: boolean
+        description: Can-be-purchased flag.
+      - name: active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active template flag.
+      - name: _processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Logical hourly batch timestamp.
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_product_template_validity
+        description: "product_template.list_price must be >= 0."
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: product_template.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Silver dbt models and WAP execution.
+roles:
+  - role: fn_silver_read
+    access: read
+    description: Read access to iceberg.silver tables via Trino.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: false
+  - property: dbt_on_schema_change
+    value: append_new_columns

@@ -1,0 +1,118 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-silver-sale-order-line
+name: silver_sale_order_line_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: odoo-sales-lakehouse
+description:
+  purpose: Cleansed and deduplicated Odoo sales order line change-log (unique per id + write_date) in Iceberg Silver.
+  usage: Feeds Gold fact_sales milestone derivation and fact_product_sales line-level facts.
+  limitations: Non-product display/note lines have is_product_line = false and nullable product_id.
+servers:
+  - server: trino-silver
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: silver
+schema:
+  - name: sale_order_line
+    physicalName: sale_order_line
+    physicalType: table
+    description: Cleansed sales order line change-log partitioned by hours(write_date).
+    properties:
+      - name: id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        description: Natural Odoo order line ID.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        description: Source order line version timestamp.
+      - name: order_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Foreign key to sale_order.id.
+      - name: product_id
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to product_product.id (nullable on section/note lines).
+      - name: state
+        logicalType: string
+        physicalType: string
+        required: true
+        description: Order line lifecycle status (draft, sent, sale, cancel).
+      - name: product_uom_qty
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Ordered product quantity.
+      - name: price_unit
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Unit transaction price.
+      - name: discount
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Discount percentage in [0, 100].
+      - name: price_subtotal
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Line subtotal excluding tax.
+      - name: price_total
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Line total including tax.
+      - name: is_product_line
+        logicalType: boolean
+        physicalType: boolean
+        required: true
+        description: True for sellable product lines (excluding section/note/downpayment/expense rows).
+      - name: _processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Logical hourly batch timestamp.
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_sale_order_line_validity
+        description: "state in ('draft','sent','sale','cancel'), qty>=0, price_unit>=0, discount in [0,100] for product lines."
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: sale_order_line.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns Silver dbt models and WAP execution.
+roles:
+  - role: fn_silver_read
+    access: read
+    description: Read access to iceberg.silver tables via Trino.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: false
+  - property: dbt_on_schema_change
+    value: append_new_columns

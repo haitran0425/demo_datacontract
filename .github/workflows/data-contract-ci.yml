@@ -1,0 +1,72 @@
+name: Data Contract CI
+
+on:
+  pull_request:
+    paths:
+      - "contracts/**"
+      - "dbt/**"
+      - "spark/**"
+      - "airflow/**"
+      - "simulator/**"
+      - "scripts/**"
+      - "infrastructure/ranger/**"
+      - "tests/**"
+      - ".github/workflows/data-contract-ci.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "contracts/**"
+      - "dbt/**"
+      - "scripts/**"
+      - "tests/**"
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Data Contract CLI and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install datacontract-cli PyYAML pytest
+
+      - name: Validate ODCS contracts and dbt Gold sync
+        run: python scripts/sync_contracts.py --validate --check
+
+      - name: Lint all ODCS contracts with datacontract-cli
+        run: |
+          set -e
+          for file in $(find contracts -name '*.odcs.yaml' | sort); do
+            echo "Linting $file"
+            datacontract lint "$file"
+          done
+
+      - name: Check breaking changes against base branch (PR only)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -e
+          BASE_REF="origin/${{ github.base_ref }}"
+          CHANGED=$(git diff --name-only --diff-filter=M "$BASE_REF"...HEAD -- 'contracts/**/*.odcs.yaml')
+          if [ -z "$CHANGED" ]; then
+            echo "No modified ODCS contracts to compare."
+            exit 0
+          fi
+          TMP_DIR=$(mktemp -d)
+          for file in $CHANGED; do
+            echo "Checking breaking changes for $file"
+            mkdir -p "$TMP_DIR/$(dirname "$file")"
+            git show "$BASE_REF:$file" > "$TMP_DIR/$file"
+            datacontract breaking "$TMP_DIR/$file" "$file"
+          done
+
+      - name: Run contract & governance unit tests
+        run: python -m pytest -v tests/

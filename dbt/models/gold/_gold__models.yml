@@ -1,0 +1,453 @@
+# AUTO-GENERATED FROM contracts/gold/*.odcs.yaml BY scripts/sync_contracts.py
+# Edit the ODCS v3.2.0 contracts in contracts/gold/ and re-run:
+#   python scripts/sync_contracts.py --sync-dbt
+# SCD2 integrity, catalog quality, and fact validity tests live in dbt/tests/gold/.
+
+version: 2
+models:
+- name: dim_date
+  description: Calendar dimension table with surrogate key date_key (yyyyMMdd; -1 for unknown).
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: date_key
+    data_type: int
+    description: Calendar surrogate key (yyyyMMdd; -1 for unknown).
+    tests:
+    - not_null
+    - unique
+  - name: full_date
+    data_type: date
+    description: Calendar date ('1900-01-01' for unknown row date_key = -1).
+    tests:
+    - not_null
+    - unique
+  - name: year
+    data_type: int
+    description: Calendar year (1900 for unknown row).
+  - name: quarter
+    data_type: int
+    description: Calendar quarter number (1-4).
+  - name: year_quarter
+    data_type: string
+    description: Human-readable quarter label (e.g. 2026-Q4; 'Unknown' for date_key = -1).
+  - name: month
+    data_type: int
+    description: Calendar month number (1-12).
+  - name: month_name
+    data_type: string
+    description: Full English month name (e.g. December; 'Unknown' for date_key = -1).
+  - name: year_month
+    data_type: string
+    description: Year-month label formatted as yyyy-MM.
+  - name: week_of_year
+    data_type: int
+    description: ISO week number of the year.
+  - name: day_of_week
+    data_type: int
+    description: ISO day of week (1=Monday .. 7=Sunday).
+  - name: day_name
+    data_type: string
+    description: Full English day-of-week name (e.g. Saturday; 'Unknown' for date_key = -1).
+  - name: is_weekend
+    data_type: boolean
+    description: True for Saturday and Sunday.
+- name: dim_customer
+  description: Source-timestamp SCD2 ordered by write_date, deterministic surrogate key customer_key derived from (customer_id,
+    write_date).
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: customer_key
+    data_type: string
+    description: Deterministic MD5 surrogate key of (customer_id, write_date); '-1' for the unknown customer row.
+    tests:
+    - not_null
+    - unique
+  - name: customer_id
+    data_type: int
+    description: Natural business key from Odoo res_partner.id (-1 for unknown).
+    tests:
+    - not_null
+  - name: customer_name
+    data_type: string
+    description: Customer display name (coalesce of name and complete_name).
+  - name: customer_reference
+    data_type: string
+    description: Internal customer code / reference (from Odoo res_partner.ref).
+  - name: address_type
+    data_type: string
+    description: Address role (e.g. contact, invoice, delivery; from Odoo res_partner.type).
+  - name: email
+    data_type: string
+    description: Customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
+  - name: phone
+    data_type: string
+    description: Customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
+  - name: street
+    data_type: string
+    description: Primary street address line.
+  - name: city
+    data_type: string
+    description: Customer city.
+  - name: postal_code
+    data_type: string
+    description: Postal / ZIP code (from Odoo res_partner.zip).
+  - name: tax_id
+    data_type: string
+    description: Customer VAT / tax identification number (from Odoo res_partner.vat).
+  - name: language
+    data_type: string
+    description: Preferred language locale (from Odoo res_partner.lang).
+  - name: timezone
+    data_type: string
+    description: Preferred IANA timezone (from Odoo res_partner.tz).
+  - name: is_company
+    data_type: boolean
+    description: True when the customer represents a legal company.
+  - name: is_active
+    data_type: boolean
+    description: Active customer flag (from Odoo res_partner.active).
+  - name: customer_rank
+    data_type: int
+    description: Odoo customer activity rank.
+  - name: supplier_rank
+    data_type: int
+    description: Odoo supplier activity rank.
+  - name: valid_from
+    data_type: timestamp
+    description: Start of SCD2 validity interval.
+    tests:
+    - not_null
+  - name: valid_to
+    data_type: timestamp
+    description: End of SCD2 validity interval ('9999-12-31 23:59:59' for current version).
+    tests:
+    - not_null
+  - name: is_current
+    data_type: boolean
+    description: True for the latest active SCD2 version of each customer_id.
+    tests:
+    - not_null
+  - name: write_date
+    data_type: timestamp_ntz
+    description: Source Odoo version timestamp; unchanged when Gold closes valid_to.
+  - name: source_processing_time
+    data_type: timestamp
+    description: Logical hourly batch timestamp from upstream Bronze/Silver.
+  - name: source_ingestion_ts
+    data_type: timestamp
+    description: Physical Bronze ingestion timestamp.
+  - name: source_ingestion_run_id
+    data_type: string
+    description: Airflow run identifier that ingested the source version.
+  - name: silver_processed_at
+    data_type: timestamp
+    description: UTC timestamp when Silver processed this version.
+  - name: silver_model_name
+    data_type: string
+    description: Upstream Silver model name ('res_partner' or 'dim_customer' for unknown row).
+  - name: _lakehouse_created_at
+    data_type: timestamp
+    description: UTC dbt run start when this Gold version key was first inserted; preserved on updates.
+  - name: _lakehouse_updated_at
+    data_type: timestamp
+    description: UTC dbt run start when this row was last written (inserted, modified, or closed).
+- name: dim_product
+  description: SCD2 over both product_product and product_template (intersection of the two write_date-ordered timelines),
+    deterministic surrogate key product_key derived from (product_id, variant write_date, template write_date); atomically
+    deletes obsolete pairs via merge_delete_column.
+  config:
+    contract:
+      enforced: false
+  columns:
+  - name: product_key
+    data_type: string
+    description: Deterministic MD5 surrogate key of (product_id, variant write_date, template write_date); '-1' for the unknown
+      product row.
+    tests:
+    - not_null
+    - unique
+  - name: product_id
+    data_type: int
+    description: Natural business key from Odoo product_product.id (-1 for unknown).
+    tests:
+    - not_null
+  - name: product_template_id
+    data_type: int
+    description: Parent product template ID (from Odoo product_product.product_tmpl_id).
+  - name: product_name
+    data_type: string
+    description: Cleaned English product name from product_template.
+  - name: sku
+    data_type: string
+    description: Product variant SKU (from Odoo product_product.default_code).
+  - name: barcode
+    data_type: string
+    description: Barcode from product_product; NULL is preserved.
+  - name: product_type
+    data_type: string
+    description: Product classification (e.g. consu, service, combo; from product_template.type).
+  - name: list_price
+    data_type: decimal(16,2)
+    description: Template base catalogue price (latest template version with template_write_date < valid_to); transaction
+      prices remain in facts.
+  - name: weight
+    data_type: decimal(16,4)
+    description: Variant weight from product_product.
+  - name: volume
+    data_type: decimal(16,4)
+    description: Variant volume from product_product.
+  - name: is_active
+    data_type: boolean
+    description: Active variant flag (from product_product.active).
+  - name: is_sellable
+    data_type: boolean
+    description: Can-be-sold flag (from product_template.sale_ok).
+  - name: is_purchasable
+    data_type: boolean
+    description: Can-be-purchased flag (from product_template.purchase_ok).
+  - name: template_write_date
+    data_type: timestamp_ntz
+    description: Source product_template write_date applied to this variant interval; prevents late template versions from
+      overwriting newer values.
+  - name: valid_from
+    data_type: timestamp
+    description: Start of SCD2 validity interval.
+    tests:
+    - not_null
+  - name: valid_to
+    data_type: timestamp
+    description: End of SCD2 validity interval ('9999-12-31 23:59:59' for current version).
+    tests:
+    - not_null
+  - name: is_current
+    data_type: boolean
+    description: True for the latest active SCD2 version of each product_id.
+    tests:
+    - not_null
+  - name: write_date
+    data_type: timestamp_ntz
+    description: Source product_product version timestamp; unchanged when Gold closes valid_to.
+  - name: source_processing_time
+    data_type: timestamp
+    description: Latest logical hourly batch timestamp across variant and template inputs.
+  - name: source_ingestion_ts
+    data_type: timestamp
+    description: Physical Bronze ingestion timestamp of the variant version.
+  - name: source_ingestion_run_id
+    data_type: string
+    description: Airflow run identifier that ingested the variant version.
+  - name: silver_processed_at
+    data_type: timestamp
+    description: UTC timestamp when Silver processed the variant version.
+  - name: silver_model_name
+    data_type: string
+    description: Upstream Silver model name ('product_product' or 'dim_product' for unknown row).
+  - name: _lakehouse_created_at
+    data_type: timestamp
+    description: UTC dbt run start when this Gold version key was first inserted; preserved on updates.
+  - name: _lakehouse_updated_at
+    data_type: timestamp
+    description: UTC dbt run start when this row was last written (inserted, modified, or closed).
+- name: fact_sales
+  description: Order-grain accumulating snapshot fact table with conformed surrogate keys to dim_date and dim_customer.
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: order_id
+    data_type: int
+    description: Degenerate primary key from Odoo sale_order.id.
+    tests:
+    - not_null
+    - unique
+  - name: order_number
+    data_type: string
+    description: Human-readable sales order number (e.g. S00144; from Odoo sale_order.name).
+  - name: date_key
+    data_type: int
+    description: FK to dim_date.date_key (-1 when unknown).
+    tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_date')
+          field: date_key
+  - name: customer_key
+    data_type: string
+    description: Surrogate FK to dim_customer.customer_key resolved as-of date_order ('-1' when unknown).
+    tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_customer')
+          field: customer_key
+  - name: customer_id
+    data_type: int
+    description: Natural customer ID from Odoo sale_order.partner_id.
+  - name: order_date
+    data_type: timestamp_ntz
+    description: Sales order date timestamp from Odoo sale_order.date_order.
+  - name: order_state
+    data_type: string
+    description: Current order lifecycle state (draft, sent, sale, cancel); used by Ranger row-level filter.
+  - name: order_count
+    data_type: int
+    description: Constant measure (1 per order row).
+  - name: subtotal_amount
+    data_type: decimal(16,2)
+    description: Order subtotal excluding tax (from sale_order.amount_untaxed).
+  - name: tax_amount
+    data_type: decimal(16,2)
+    description: Order tax amount (from sale_order.amount_tax).
+  - name: total_amount
+    data_type: decimal(16,2)
+    description: Order total including tax (from sale_order.amount_total).
+  - name: draft_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order was created in draft state.
+  - name: sent_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order or its lines reached sent state.
+  - name: sale_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order or its lines reached confirmed sale state.
+  - name: cancelled_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order or its lines reached cancel state.
+  - name: write_date
+    data_type: timestamp_ntz
+    description: Source sale_order write_date of the current fact version; recovered for affected legacy rows.
+    tests:
+    - not_null
+  - name: source_ingestion_run_id
+    data_type: string
+    description: Airflow run identifier of the winning source event.
+  - name: source_processing_time
+    data_type: timestamp
+    description: Logical hourly batch timestamp of the winning source event.
+  - name: source_ingestion_ts
+    data_type: timestamp
+    description: Physical Bronze ingestion timestamp of the winning source event.
+  - name: silver_processed_at
+    data_type: timestamp
+    description: UTC timestamp when Silver processed the winning source event.
+  - name: silver_model_name
+    data_type: string
+    description: Upstream Silver model name ('sale_order').
+- name: fact_product_sales
+  description: Order-line accumulating snapshot fact table referencing fact_sales, dim_date, dim_customer, and dim_product.
+  config:
+    contract:
+      enforced: true
+  columns:
+  - name: order_line_id
+    data_type: int
+    description: Degenerate primary key from Odoo sale_order_line.id.
+    tests:
+    - not_null
+    - unique
+  - name: order_id
+    data_type: int
+    description: Degenerate FK to fact_sales.order_id.
+    tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('fact_sales')
+          field: order_id
+  - name: order_number
+    data_type: string
+    description: Human-readable sales order number from parent sale_order.
+  - name: date_key
+    data_type: int
+    description: FK to dim_date.date_key (-1 when unknown).
+    tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_date')
+          field: date_key
+  - name: customer_key
+    data_type: string
+    description: Conformed surrogate FK to dim_customer.customer_key resolved as-of order date_order ('-1' when unknown).
+    tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_customer')
+          field: customer_key
+  - name: product_key
+    data_type: string
+    description: Surrogate FK to dim_product.product_key resolved as-of order date_order ('-1' when unknown).
+    tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_product')
+          field: product_key
+  - name: customer_id
+    data_type: int
+    description: Natural customer ID from parent sale_order.partner_id.
+  - name: product_id
+    data_type: int
+    description: Natural product variant ID from sale_order_line.product_id.
+  - name: order_date
+    data_type: timestamp_ntz
+    description: Parent order date timestamp from sale_order.date_order.
+  - name: line_state
+    data_type: string
+    description: Current order line lifecycle state (draft, sent, sale, cancel); used by Ranger row-level filter.
+  - name: quantity
+    data_type: decimal(16,2)
+    description: Ordered product quantity (from sale_order_line.product_uom_qty).
+  - name: unit_price
+    data_type: decimal(16,2)
+    description: Transaction unit price (from sale_order_line.price_unit).
+  - name: discount_percent
+    data_type: decimal(38,18)
+    description: Line discount percentage (from sale_order_line.discount).
+  - name: line_subtotal
+    data_type: decimal(16,2)
+    description: Line subtotal excluding tax (from sale_order_line.price_subtotal).
+  - name: line_tax
+    data_type: decimal(16,2)
+    description: Line tax amount (from sale_order_line.price_tax).
+  - name: line_total
+    data_type: decimal(16,2)
+    description: Line total including tax (from sale_order_line.price_total).
+  - name: draft_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order line was created.
+  - name: sent_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order line reached sent state.
+  - name: sale_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order line reached confirmed sale state.
+  - name: cancelled_at
+    data_type: timestamp_ntz
+    description: Earliest timestamp when the order line reached cancel state.
+  - name: write_date
+    data_type: timestamp_ntz
+    description: Source sale_order_line write_date of the current fact version; recovered for affected legacy rows.
+    tests:
+    - not_null
+  - name: source_ingestion_run_id
+    data_type: string
+    description: Airflow run identifier of the winning source event.
+  - name: source_processing_time
+    data_type: timestamp
+    description: Logical hourly batch timestamp of the winning source event.
+  - name: source_ingestion_ts
+    data_type: timestamp
+    description: Physical Bronze ingestion timestamp of the winning source event.
+  - name: silver_processed_at
+    data_type: timestamp
+    description: UTC timestamp when Silver processed the winning source event.
+  - name: silver_model_name
+    data_type: string
+    description: Upstream Silver model name ('sale_order_line').

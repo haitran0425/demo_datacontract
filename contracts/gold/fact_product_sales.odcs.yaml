@@ -1,0 +1,201 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-gold-fact-product-sales
+name: gold_fact_product_sales_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: sales-analytics-gold
+description:
+  purpose: Accumulating snapshot fact table at order-line grain (1 row per sellable product order_line_id).
+  usage: Primary BI source for product-level quantities, discounts, unit prices, and line revenue analytics.
+  limitations: Excludes section/note/downpayment/expense lines; analysts with fn_fact_sale_order_confirmed_only see only line_state = 'sale'.
+servers:
+  - server: trino-gold
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: gold
+schema:
+  - name: fact_product_sales
+    physicalName: fact_product_sales
+    physicalType: table
+    description: Order-line accumulating snapshot fact table referencing fact_sales, dim_date, dim_customer, and dim_product.
+    properties:
+      - name: order_line_id
+        logicalType: integer
+        physicalType: int
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        unique: true
+        description: Degenerate primary key from Odoo sale_order_line.id.
+      - name: order_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Degenerate FK to fact_sales.order_id.
+        relationships:
+          - type: foreignKey
+            to: fact_sales.order_id
+      - name: order_number
+        logicalType: string
+        physicalType: string
+        description: Human-readable sales order number from parent sale_order.
+      - name: date_key
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: FK to dim_date.date_key (-1 when unknown).
+        relationships:
+          - type: foreignKey
+            to: dim_date.date_key
+      - name: customer_key
+        logicalType: string
+        physicalType: string
+        required: true
+        description: Conformed surrogate FK to dim_customer.customer_key resolved as-of order date_order ('-1' when unknown).
+        relationships:
+          - type: foreignKey
+            to: dim_customer.customer_key
+      - name: product_key
+        logicalType: string
+        physicalType: string
+        required: true
+        description: Surrogate FK to dim_product.product_key resolved as-of order date_order ('-1' when unknown).
+        relationships:
+          - type: foreignKey
+            to: dim_product.product_key
+      - name: customer_id
+        logicalType: integer
+        physicalType: int
+        description: Natural customer ID from parent sale_order.partner_id.
+      - name: product_id
+        logicalType: integer
+        physicalType: int
+        description: Natural product variant ID from sale_order_line.product_id.
+      - name: order_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Parent order date timestamp from sale_order.date_order.
+      - name: line_state
+        logicalType: string
+        physicalType: string
+        description: Current order line lifecycle state (draft, sent, sale, cancel); used by Ranger row-level filter.
+      - name: quantity
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Ordered product quantity (from sale_order_line.product_uom_qty).
+      - name: unit_price
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Transaction unit price (from sale_order_line.price_unit).
+      - name: discount_percent
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Line discount percentage (from sale_order_line.discount).
+      - name: line_subtotal
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Line subtotal excluding tax (from sale_order_line.price_subtotal).
+      - name: line_tax
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Line tax amount (from sale_order_line.price_tax).
+      - name: line_total
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Line total including tax (from sale_order_line.price_total).
+      - name: draft_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order line was created.
+      - name: sent_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order line reached sent state.
+      - name: sale_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order line reached confirmed sale state.
+      - name: cancelled_at
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Earliest timestamp when the order line reached cancel state.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        required: true
+        description: Source sale_order_line write_date of the current fact version; recovered for affected legacy rows.
+      - name: source_ingestion_run_id
+        logicalType: string
+        physicalType: string
+        description: Airflow run identifier of the winning source event.
+      - name: source_processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp of the winning source event.
+      - name: source_ingestion_ts
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical Bronze ingestion timestamp of the winning source event.
+      - name: silver_processed_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when Silver processed the winning source event.
+      - name: silver_model_name
+        logicalType: string
+        physicalType: string
+        description: Upstream Silver model name ('sale_order_line').
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_fact_product_sales_amounts
+        description: "line_subtotal >= 0, line_tax >= 0, and ABS((line_subtotal + line_tax) - line_total) <= 0.01."
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_fact_product_sales_unknown_rate
+        description: "Fallback rate to unknown date_key, customer_key, or product_key is < 5%."
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_fact_product_sales_discount_range
+        description: ">=95% of order lines have discount_percent <= 50."
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: fact_product_sales.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: bi_lead
+    role: Data Owner
+    description: Gold Security Zone administrator and BI product owner.
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns dbt Gold fact transformations and Iceberg WAP publishing.
+roles:
+  - role: fn_gold_read
+    access: read
+    description: Read access to iceberg.gold dimensions and facts via Trino.
+  - role: fn_fact_sale_order_confirmed_only
+    access: read
+    description: Row-level filter restricting fact_product_sales to line_state = 'sale'.
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: true
+  - property: dbt_on_schema_change
+    value: fail

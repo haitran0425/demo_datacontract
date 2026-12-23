@@ -1,0 +1,195 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: lakehouse-gold-dim-customer
+name: gold_dim_customer_contract
+version: 1.0.0
+status: active
+domain: sales
+dataProduct: sales-analytics-gold
+description:
+  purpose: Source-timestamp SCD Type 2 customer dimension ordered by write_date with deterministic surrogate key customer_key.
+  usage: Conformed customer dimension joined as-of order date by fact_sales and fact_product_sales.
+  limitations: Email and phone columns are dynamically masked by Apache Ranger for fn_pii_masked roles; includes unknown row '-1'.
+servers:
+  - server: trino-gold
+    type: trino
+    environment: production
+    host: trino
+    port: 8443
+    catalog: iceberg
+    schema: gold
+schema:
+  - name: dim_customer
+    physicalName: dim_customer
+    physicalType: table
+    description: Source-timestamp SCD2 ordered by write_date, deterministic surrogate key customer_key derived from (customer_id, write_date).
+    properties:
+      - name: customer_key
+        logicalType: string
+        physicalType: string
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        unique: true
+        description: Deterministic MD5 surrogate key of (customer_id, write_date); '-1' for the unknown customer row.
+      - name: customer_id
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Natural business key from Odoo res_partner.id (-1 for unknown).
+      - name: customer_name
+        logicalType: string
+        physicalType: string
+        description: Customer display name (coalesce of name and complete_name).
+      - name: customer_reference
+        logicalType: string
+        physicalType: string
+        description: Internal customer code / reference (from Odoo res_partner.ref).
+      - name: address_type
+        logicalType: string
+        physicalType: string
+        description: Address role (e.g. contact, invoice, delivery; from Odoo res_partner.type).
+      - name: email
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags: ["PII_Hash"]
+        description: Customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
+      - name: phone
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags: ["PII_ShowLast4"]
+        description: Customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
+      - name: street
+        logicalType: string
+        physicalType: string
+        description: Primary street address line.
+      - name: city
+        logicalType: string
+        physicalType: string
+        description: Customer city.
+      - name: postal_code
+        logicalType: string
+        physicalType: string
+        description: Postal / ZIP code (from Odoo res_partner.zip).
+      - name: tax_id
+        logicalType: string
+        physicalType: string
+        description: Customer VAT / tax identification number (from Odoo res_partner.vat).
+      - name: language
+        logicalType: string
+        physicalType: string
+        description: Preferred language locale (from Odoo res_partner.lang).
+      - name: timezone
+        logicalType: string
+        physicalType: string
+        description: Preferred IANA timezone (from Odoo res_partner.tz).
+      - name: is_company
+        logicalType: boolean
+        physicalType: boolean
+        description: True when the customer represents a legal company.
+      - name: is_active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active customer flag (from Odoo res_partner.active).
+      - name: customer_rank
+        logicalType: integer
+        physicalType: int
+        description: Odoo customer activity rank.
+      - name: supplier_rank
+        logicalType: integer
+        physicalType: int
+        description: Odoo supplier activity rank.
+      - name: valid_from
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: Start of SCD2 validity interval.
+      - name: valid_to
+        logicalType: timestamp
+        physicalType: timestamp
+        required: true
+        description: End of SCD2 validity interval ('9999-12-31 23:59:59' for current version).
+      - name: is_current
+        logicalType: boolean
+        physicalType: boolean
+        required: true
+        description: True for the latest active SCD2 version of each customer_id.
+      - name: write_date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source Odoo version timestamp; unchanged when Gold closes valid_to.
+      - name: source_processing_time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp from upstream Bronze/Silver.
+      - name: source_ingestion_ts
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical Bronze ingestion timestamp.
+      - name: source_ingestion_run_id
+        logicalType: string
+        physicalType: string
+        description: Airflow run identifier that ingested the source version.
+      - name: silver_processed_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when Silver processed this version.
+      - name: silver_model_name
+        logicalType: string
+        physicalType: string
+        description: Upstream Silver model name ('res_partner' or 'dim_customer' for unknown row).
+      - name: _lakehouse_created_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC dbt run start when this Gold version key was first inserted; preserved on updates.
+      - name: _lakehouse_updated_at
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC dbt run start when this row was last written (inserted, modified, or closed).
+    quality:
+      - type: custom
+        engine: dbt
+        severity: error
+        implementation: assert_dim_customer_scd2_integrity
+        description: valid_from < valid_to, no overlapping intervals, exactly 1 is_current row per customer_id, and '-1' unknown row exists.
+      - type: custom
+        engine: dbt
+        severity: warning
+        implementation: assert_dim_customer_name_completeness
+        description: ">=95% of non-unknown customer rows have a non-null, non-empty customer_name."
+slaProperties:
+  - property: latency
+    value: 75
+    unit: minutes
+    element: dim_customer.write_date
+    description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+  - property: pipeline_budget
+    value: 15
+    unit: minutes
+    description: Airflow DAG run completion budget from queue time.
+team:
+  - username: bi_lead
+    role: Data Owner
+    description: Gold Security Zone administrator and BI product owner.
+  - username: platform_admin
+    role: Data Engineer
+    description: Owns dbt Gold SCD2 pipeline and Iceberg WAP publishing.
+roles:
+  - role: fn_gold_read
+    access: read
+    description: Read access to iceberg.gold dimensions and facts via Trino.
+  - role: fn_pii_masked
+    access: read
+    description: Subject to Ranger tag-based masking on email (PII_Hash) and phone (PII_ShowLast4).
+support:
+  - channel: discord-alerts
+    tool: discord
+    url: "${DISCORD_WEBHOOK_URL}"
+    scope: notifications
+customProperties:
+  - property: dbt_contract_enforced
+    value: true
+  - property: dbt_on_schema_change
+    value: fail
