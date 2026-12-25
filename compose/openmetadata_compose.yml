@@ -1,0 +1,119 @@
+# Lean OpenMetadata lab stack tuned for a 16 GB RAM Docker host.
+# Runs only 3 core containers (Postgres + OpenSearch + Server); UI Agents, Test Suites,
+# and post-WAP dbt/profiler sync run directly on the existing Airflow 3.3.2 cluster via
+# openmetadata-managed-apis (no second Airflow stack required).
+name: lakehouse-openmetadata
+
+services:
+  openmetadata-db:
+    image: postgres:15-alpine
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=60
+    environment:
+      POSTGRES_DB: openmetadata_db
+      POSTGRES_USER: openmetadata_user
+      POSTGRES_PASSWORD: ${OPENMETADATA_DB_PASSWORD:?Set OPENMETADATA_DB_PASSWORD in .env}
+    volumes:
+      - openmetadata-db-data:/var/lib/postgresql/data
+    cpus: 0.5
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openmetadata_user -d openmetadata_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - default
+
+  openmetadata-opensearch:
+    image: opensearchproject/opensearch:2.18.0
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      bootstrap.memory_lock: "false"
+      OPENSEARCH_JAVA_OPTS: "-Xms384m -Xmx512m"
+    volumes:
+      - openmetadata-opensearch-data:/usr/share/opensearch/data
+    cpus: 1.0
+    mem_limit: 896m
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9200/_cluster/health > /dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    restart: unless-stopped
+    networks:
+      - default
+
+  openmetadata-server:
+    image: openmetadata/server:${OPENMETADATA_VERSION:-2.1.2}
+    command:
+      - -c
+      - "./bootstrap/openmetadata-ops.sh migrate && exec /openmetadata-start.sh"
+    ports:
+      - "127.0.0.1:8585:8585"
+    environment:
+      # PostgreSQL metadata store
+      DB_SCHEME: postgresql
+      DB_DRIVER_CLASS: org.postgresql.Driver
+      DB_HOST: openmetadata-db
+      DB_PORT: 5432
+      OM_DATABASE: openmetadata_db
+      DB_USER: openmetadata_user
+      DB_USER_PASSWORD: ${OPENMETADATA_DB_PASSWORD:?Set OPENMETADATA_DB_PASSWORD in .env}
+      DB_PARAMS: sslmode=disable
+      DB_CONNECTION_POOL_MAX_SIZE: "25"
+      DB_CONNECTION_POOL_MIN_SIZE: "5"
+      DB_CONNECTION_POOL_MIN_IDLE: "5"
+      DB_CONNECTION_POOL_INITIAL_SIZE: "5"
+      # OpenSearch backend
+      SEARCH_TYPE: opensearch
+      ELASTICSEARCH_HOST: openmetadata-opensearch
+      ELASTICSEARCH_PORT: 9200
+      ELASTICSEARCH_SCHEME: http
+      # Native Pipeline Service Client plugged directly into lakehouse Airflow 3.3.2 (/pluginsv2/api/v2/openmetadata)
+      PIPELINE_SERVICE_CLIENT_ENABLED: "true"
+      PIPELINE_SERVICE_CLIENT_CLASS_NAME: "org.openmetadata.service.clients.pipeline.airflow.AirflowRESTClient"
+      PIPELINE_SERVICE_CLIENT_ENDPOINT: http://airflow-api-server:8080
+      SERVER_HOST_API_URL: http://openmetadata-server:8585/api
+      AIRFLOW_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      AIRFLOW_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+      AIRFLOW_TIMEOUT: "30"
+      # JVM heap sized for 16 GB RAM host
+      OPENMETADATA_HEAP_OPTS: "-Xms512m -Xmx1024m"
+    cpus: 1.5
+    mem_limit: 1536m
+    depends_on:
+      openmetadata-db:
+        condition: service_healthy
+      openmetadata-opensearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8585/api/v1/system/version"]
+      interval: 15s
+      timeout: 5s
+      retries: 25
+      start_period: 120s
+    restart: unless-stopped
+    networks:
+      - default
+      - odoo-datalake-v2
+      - lakehouse-security
+
+volumes:
+  openmetadata-db-data:
+  openmetadata-opensearch-data:
+
+networks:
+  odoo-datalake-v2:
+    external: true
+  lakehouse-security:
+    external: true

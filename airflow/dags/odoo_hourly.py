@@ -8,6 +8,7 @@ from task_groups.dbt_wap import dbt_wap_group
 from utils.alerts import build_freshness_deadline_alert
 from utils.common import DEFAULT_ARGS, LOCAL_TZ, build_bronze_params
 from utils.contracts import load_contract_sla
+from utils.openmetadata import create_sync_openmetadata_task
 
 GOLD_SLA = load_contract_sla(layer="gold", table_name="fact_sales")
 
@@ -58,4 +59,9 @@ with DAG(
         ],
     )
 
-    bronze_group >> silver_group >> gold_group
+    sync_openmetadata = create_sync_openmetadata_task(
+        layers=("silver", "gold"),
+        run_profiler=True,
+    )
+
+    bronze_group >> silver_group >> gold_group >> sync_openmetadata

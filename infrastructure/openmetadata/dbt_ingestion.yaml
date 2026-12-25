@@ -1,0 +1,27 @@
+# OpenMetadata dbt Core Artifact Ingestion (Lineage + WAP audit dbt test results)
+# Consumes manifest.json and run_results.json produced by audit_wap without re-running SQL.
+source:
+  type: dbt
+  serviceName: lakehouse_trino
+  sourceConfig:
+    config:
+      type: DBT
+      dbtConfigSource:
+        dbtConfigType: local
+        dbtManifestFilePath: ${DBT_MANIFEST_PATH}
+        dbtRunResultsFilePath: ${DBT_RUN_RESULTS_PATH}
+      searchAcrossDatabases: true
+      dbtUpdateDescriptions: true
+      includeTags: true
+
+sink:
+  type: metadata-rest
+  config: {}
+
+workflowConfig:
+  loggerLevel: INFO
+  openMetadataServerConfig:
+    hostPort: ${OPENMETADATA_API_URL}
+    authProvider: openmetadata
+    securityConfig:
+      jwtToken: ${OPENMETADATA_JWT_TOKEN}

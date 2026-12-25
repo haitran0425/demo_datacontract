@@ -1,0 +1,40 @@
+# OpenMetadata PostgreSQL Source Metadata Ingestion (Odoo OLTP tables)
+source:
+  type: postgres
+  serviceName: odoo_postgres
+  serviceConnection:
+    config:
+      type: Postgres
+      hostPort: db:5432
+      username: ${ODOO_JDBC_USER}
+      authType:
+        password: ${ODOO_JDBC_PASSWORD}
+      database: ${ODOO_DATABASE}
+  sourceConfig:
+    config:
+      type: DatabaseMetadata
+      includeTables: true
+      includeViews: false
+      schemaFilterPattern:
+        includes:
+          - "^public$"
+      tableFilterPattern:
+        includes:
+          - "^sale_order$"
+          - "^sale_order_line$"
+          - "^res_partner$"
+          - "^product_product$"
+          - "^product_template$"
+          - "^test$"
+
+sink:
+  type: metadata-rest
+  config: {}
+
+workflowConfig:
+  loggerLevel: INFO
+  openMetadataServerConfig:
+    hostPort: ${OPENMETADATA_API_URL}
+    authProvider: openmetadata
+    securityConfig:
+      jwtToken: ${OPENMETADATA_JWT_TOKEN}

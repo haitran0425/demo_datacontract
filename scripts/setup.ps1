@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('prepare', 'pull', 'build', 'source', 'ranger', 'minio', 'platform', 'catalog', 'status', 'stop', 'start')]
+    [ValidateSet('prepare', 'pull', 'build', 'source', 'ranger', 'openmetadata', 'minio', 'platform', 'catalog', 'status', 'stop', 'start')]
     [string]$Step
 )
 
@@ -17,6 +17,7 @@ $platform = $common + @(
     '--profile', 'airflow'
 )
 $ranger = $common + @('-f', (Join-Path $projectRoot 'compose/ranger_compose.yml'))
+$openmetadata = $common + @('-f', (Join-Path $projectRoot 'compose/openmetadata_compose.yml'))
 
 function Invoke-DockerChecked {
     & docker @args
@@ -66,6 +67,11 @@ function Start-Ranger {
     throw 'Ranger login page is not ready. Check ranger-admin logs; no policy initialization was attempted.'
 }
 
+function Start-OpenMetadata {
+    Invoke-Compose $openmetadata @('up', '-d', '--wait', '--wait-timeout', '240', '--no-build', '--pull', 'never')
+    Write-Host 'OpenMetadata server is ready at http://localhost:8585.'
+}
+
 function Start-Platform {
     Assert-LocalFiles @(
         'infrastructure/trino/password.db',
@@ -101,19 +107,21 @@ switch ($Step) {
         Invoke-Compose $source @('pull', 'web', 'db')
         Invoke-Compose $platform @(
             'pull', 'minio', 'trino', 'spark-master', 'spark-worker-1', 'spark-worker-2',
-            'spark-events-init', 'spark-history', 'airflow-init', 'airflow-api-server'
+            'spark-events-init', 'spark-history'
         )
         Invoke-Compose $ranger @('pull')
+        Invoke-Compose $openmetadata @('pull')
         Invoke-DockerChecked pull httpd:2.4-alpine
     }
     'build' {
         Invoke-Compose $source @('build', 'simulator')
-        # These images are also used by minio2..4 and airflow-dag-processor.
+        # These images are also used by minio2..4 and airflow-init/api-server/dag-processor.
         Invoke-Compose $platform @('build', 'minio1', 'spark-thrift', 'airflow-scheduler')
         Invoke-DockerChecked build -t lakehouse-mc:RELEASE.2025-08-13T08-35-41Z (Join-Path $projectRoot 'infrastructure/minio-client')
     }
     'source' { Start-Source }
     'ranger' { Start-Ranger }
+    'openmetadata' { Start-OpenMetadata }
     'minio' {
         Invoke-Compose $platform @('up', '-d', '--wait', '--wait-timeout', '180', '--no-build', '--pull', 'never', 'minio')
     }
@@ -127,16 +135,19 @@ switch ($Step) {
     'status' {
         Invoke-Compose $source @('ps', '-a')
         Invoke-Compose $ranger @('ps', '-a')
+        Invoke-Compose $openmetadata @('ps', '-a')
         Invoke-Compose $platform @('ps', '-a')
     }
     'stop' {
         Invoke-Compose $platform @('stop')
+        Invoke-Compose $openmetadata @('stop')
         Invoke-Compose $source @('stop')
         Invoke-Compose $ranger @('stop')
     }
     'start' {
         Start-Ranger
         Start-Source
+        Start-OpenMetadata
         Start-Platform
     }
 }

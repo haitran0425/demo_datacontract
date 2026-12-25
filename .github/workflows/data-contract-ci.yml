@@ -10,6 +10,8 @@ on:
       - "simulator/**"
       - "scripts/**"
       - "infrastructure/ranger/**"
+      - "infrastructure/openmetadata/**"
+      - "compose/**"
       - "tests/**"
       - ".github/workflows/data-contract-ci.yml"
   push:

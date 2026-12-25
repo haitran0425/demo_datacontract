@@ -4,7 +4,6 @@ from zoneinfo import ZoneInfo
 from pyspark import StorageLevel
 from pyspark.sql import SparkSession, functions as F
 
-from common.observability import record_batch_metrics
 from common.schema_contract import enforce_schema_contract, load_bronze_contract
 
 
@@ -286,7 +285,6 @@ def run_bronze_job(
     lookback_hours: int = 1,
 ) -> None:
     """Run one atomic 1-hour source-to-Bronze ingestion job."""
-    started_at = datetime.now(timezone.utc)
     start, end = parse_hour_window(start_hour)
     spark = create_spark(app_name)
     try:
@@ -327,37 +325,13 @@ def run_bronze_job(
             .persist(StorageLevel.MEMORY_AND_DISK)
         )
         try:
-            if "write_date" in rows.columns:
-                stats = rows.agg(
-                    F.count("*").alias("cnt"),
-                    F.max("write_date").alias("max_date"),
-                ).first()
-                source_count = int(stats["cnt"])
-                batch_max_write_date = stats["max_date"]
-            else:
-                source_count = rows.count()
-                batch_max_write_date = None
-
+            source_count = rows.count()
             target_count = write_hourly_bronze(
                 spark, rows, target_table, row_count=source_count
             )
         finally:
             rows.unpersist()
-        finished_at = datetime.now(timezone.utc)
 
-        record_batch_metrics(
-            spark=spark,
-            source_table=source_table,
-            target_table=target_table,
-            processing_time=start,
-            run_id=run_id,
-            rows_affected=source_count,
-            target_row_count=target_count,
-            batch_max_event_ts=batch_max_write_date,
-            event_ts_column="write_date",
-            started_at=started_at,
-            finished_at=finished_at,
-        )
         print(
             f"Bronze load succeeded: source={source_table}, target={target_table}, "
             f"start={start.isoformat()}, end={end.isoformat()}, "

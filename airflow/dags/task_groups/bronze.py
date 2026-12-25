@@ -9,7 +9,6 @@ from utils.common import (
     LakehouseBashOperator,
     build_bronze_spark_command,
 )
-from utils.observability import create_emit_asset_task
 
 
 @dataclass(frozen=True)
@@ -67,11 +66,6 @@ def bronze_ingestion_group(
     tables: tuple[BronzeTableConfig, ...] = ODOO_BRONZE_TABLES,
     pool: str | None = None,
 ) -> None:
-    """Creates a load -> emit_asset chain per Bronze table."""
+    """Creates one Spark ingestion task per Bronze table (observability handled by OpenMetadata)."""
     for cfg in tables:
-        load_task = _create_load_task(cfg=cfg, pool=pool)
-        emit_task = create_emit_asset_task(
-            target_table=cfg.target_table,
-            task_id=f"emit_{cfg.table_name}_asset",
-        )
-        load_task >> emit_task
+        _create_load_task(cfg=cfg, pool=pool)

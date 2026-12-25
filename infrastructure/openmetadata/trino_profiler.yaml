@@ -1,0 +1,47 @@
+# OpenMetadata Trino Profiler & Observability (row_count, % NULL, write_date freshness, volume anomaly)
+# Sample rows are disabled to keep PII out of OpenMetadata and minimize memory footprint.
+source:
+  type: trino
+  serviceName: lakehouse_trino
+  serviceConnection:
+    config:
+      type: Trino
+      hostPort: trino:8443
+      username: ${TRINO_OM_USER}
+      authType:
+        password: ${TRINO_OM_PASSWORD}
+      catalog: iceberg
+      connectionArguments:
+        http_scheme: https
+        verify: ${TRINO_CA_CERT}
+  sourceConfig:
+    config:
+      type: Profiler
+      computeMetrics: true
+      computeTableMetrics: true
+      computeColumnMetrics: false
+      threadCount: 1
+      schemaFilterPattern:
+        includes:
+          - "^bronze$"
+          - "^silver$"
+          - "^gold$"
+      tableFilterPattern:
+        excludes:
+          - "^bench_.*"
+
+processor:
+  type: orm-profiler
+  config: {}
+
+sink:
+  type: metadata-rest
+  config: {}
+
+workflowConfig:
+  loggerLevel: INFO
+  openMetadataServerConfig:
+    hostPort: ${OPENMETADATA_API_URL}
+    authProvider: openmetadata
+    securityConfig:
+      jwtToken: ${OPENMETADATA_JWT_TOKEN}

@@ -1,0 +1,42 @@
+# OpenMetadata Trino Metadata Ingestion (Iceberg Bronze, Silver, Gold, Quarantine)
+source:
+  type: trino
+  serviceName: lakehouse_trino
+  serviceConnection:
+    config:
+      type: Trino
+      hostPort: trino:8443
+      username: ${TRINO_OM_USER}
+      authType:
+        password: ${TRINO_OM_PASSWORD}
+      catalog: iceberg
+      connectionArguments:
+        http_scheme: https
+        verify: ${TRINO_CA_CERT}
+  sourceConfig:
+    config:
+      type: DatabaseMetadata
+      includeTables: true
+      includeViews: false
+      markDeletedTables: true
+      schemaFilterPattern:
+        includes:
+          - "^bronze$"
+          - "^silver$"
+          - "^gold$"
+          - "^quarantine$"
+      tableFilterPattern:
+        excludes:
+          - "^bench_.*"
+
+sink:
+  type: metadata-rest
+  config: {}
+
+workflowConfig:
+  loggerLevel: INFO
+  openMetadataServerConfig:
+    hostPort: ${OPENMETADATA_API_URL}
+    authProvider: openmetadata
+    securityConfig:
+      jwtToken: ${OPENMETADATA_JWT_TOKEN}

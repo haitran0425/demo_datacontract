@@ -49,6 +49,12 @@
       "lastName": "PolicyReader",
       "description": "Dedicated Ranger plugin account for downloading policies and tags",
       "password_env": "RANGER_POLICY_PASSWORD"
+    },
+    {
+      "name": "openmetadata",
+      "firstName": "OpenMetadata",
+      "lastName": "Service",
+      "description": "Read-only service account for OpenMetadata metadata, profiling, and contract validation"
     }
   ],
   "function_roles": [
@@ -153,6 +159,18 @@
       "functions": [
         "fn_trino_access",
         "fn_batch_metrics_read",
+        "fn_silver_read",
+        "fn_gold_read"
+      ]
+    },
+    {
+      "name": "job_openmetadata",
+      "description": "Read-only service role for OpenMetadata metadata extraction and profiling across Bronze/Silver/Gold/Quarantine",
+      "users": ["openmetadata"],
+      "functions": [
+        "fn_trino_access",
+        "fn_bronze_read",
+        "fn_bronze_quarantine_read",
         "fn_silver_read",
         "fn_gold_read"
       ]

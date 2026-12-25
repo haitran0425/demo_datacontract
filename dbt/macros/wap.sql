@@ -38,11 +38,7 @@
     layer,
     branch='audit',
     tables=none,
-    exclude_tags=['test'],
-    run_id=none,
-    processing_time=none,
-    event_ts_column='write_date',
-    model_timings=none
+    exclude_tags=['test']
 ) %}
     {%- if not execute -%}
         {{ return('') }}
@@ -88,19 +84,6 @@
             {{ log("[WAP] Published " ~ full_table ~ " (fast-forwarded main -> " ~ branch ~ " and dropped branch)", info=True) }}
         {%- else -%}
             {{ log("[WAP] Branch '" ~ branch ~ "' not found on " ~ full_table ~ "; skipping fast-forward.", info=True) }}
-        {%- endif -%}
-
-        {%- if run_id and processing_time -%}
-            {%- set timing = model_timings.get(table_name, {}) if model_timings is mapping else {} -%}
-            {%- do record_dbt_batch_metrics(
-                layer=layer,
-                table_name=table_name,
-                run_id=run_id,
-                processing_time=processing_time,
-                event_ts_column=event_ts_column,
-                started_at=timing.get('started_at'),
-                duration_seconds=timing.get('duration_seconds')
-            ) -%}
         {%- endif -%}
     {%- endfor -%}
 {% endmacro %}

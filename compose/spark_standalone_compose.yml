@@ -92,6 +92,7 @@ services:
     build:
       context: ./infrastructure/spark-thrift
     image: lakehouse-spark-thrift:3.5.8-iceberg1.10.0
+    restart: unless-stopped
     ports:
       - "127.0.0.1:10000:10000"
     environment:

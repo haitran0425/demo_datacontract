@@ -32,9 +32,10 @@ docker run --rm -it --entrypoint htpasswd httpd:2.4-alpine -nB -C 10 platform_ad
 docker run --rm -it --entrypoint htpasswd httpd:2.4-alpine -nB -C 10 airflow
 docker run --rm -it --entrypoint htpasswd httpd:2.4-alpine -nB -C 10 analyst
 docker run --rm -it --entrypoint htpasswd httpd:2.4-alpine -nB -C 10 bi_lead
+docker run --rm -it --entrypoint htpasswd httpd:2.4-alpine -nB -C 10 openmetadata
 ```
 
-Dán đúng bốn dòng kết quả `username:$2y$10$...` vào `infrastructure/trino/password.db`, mỗi user một dòng. Không thêm nháy hoặc thay ký tự `$`. Điền mật khẩu gốc của `airflow` vào `TRINO_AIRFLOW_PASSWORD`, của `platform_admin` vào `TRINO_PLATFORM_ADMIN_PASSWORD` trong `.env`. Giữ riêng mật khẩu analyst/bi_lead để kiểm thử. Không cần tạo user Trino `trino_policy_reader`: đây là tài khoản xác thực với Ranger.
+Dán đúng năm dòng kết quả `username:$2y$10$...` vào `infrastructure/trino/password.db`, mỗi user một dòng. Không thêm nháy hoặc thay ký tự `$`. Điền mật khẩu gốc của `airflow` vào `TRINO_AIRFLOW_PASSWORD`, của `platform_admin` vào `TRINO_PLATFORM_ADMIN_PASSWORD`, của `openmetadata` vào `TRINO_OM_PASSWORD` trong `.env`. Giữ riêng mật khẩu analyst/bi_lead để kiểm thử. Không cần tạo user Trino `trino_policy_reader`: đây là tài khoản xác thực với Ranger.
 
 ## 3. Tạo chứng chỉ HTTPS
 
@@ -114,20 +115,20 @@ Cần thấy SERVER STARTED, policy engine có evaluator và không có lỗi t�
 
 Đăng nhập UI tại https://localhost:8443 bằng username/password **Trino**. Trình duyệt có thể cảnh báo chứng chỉ tự ký. Trino HTTP 8080 không publish ra host và không cho client tự khai báo user để truy vấn.
 
-Kiểm thử dùng chính client của task metrics:
+Kiểm thử dùng client HTTPS chuẩn của Scheduler (`utils/trino_client.py`):
 
 ```powershell
-# Đúng mật khẩu: trả về số dòng metrics.
-docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.observability import query_trino; print(query_trino('SELECT COUNT(*) AS metric_rows FROM iceberg.observability.pipeline_batch_metrics'))"
+# Đúng mật khẩu: trả về ok=1.
+docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.trino_client import query_trino; print(query_trino('SELECT 1 AS ok'))"
 
 # Sai mật khẩu: mong đợi HTTP 401.
-docker compose @stack exec -e TRINO_PASSWORD=invalid-test-password -w /opt/airflow/dags airflow-scheduler python -c "from utils.observability import query_trino; print(query_trino('SELECT 1'))"
+docker compose @stack exec -e TRINO_PASSWORD=invalid-test-password -w /opt/airflow/dags airflow-scheduler python -c "from utils.trino_client import query_trino; print(query_trino('SELECT 1'))"
 
 # Đăng nhập đúng nhưng ngoài quyền: mong đợi PERMISSION_DENIED.
-docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.observability import query_trino; print(query_trino('SELECT id FROM iceberg.bronze.sale_order LIMIT 1'))"
+docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.trino_client import query_trino; print(query_trino('SELECT id FROM iceberg.bronze.sale_order LIMIT 1'))"
 
 # Analyst đọc Silver qua HTTPS; nhập mật khẩu Trino analyst tại prompt.
-docker compose @stack exec -it -e TRINO_USER=analyst -w /opt/airflow/dags airflow-scheduler python -c "import os, getpass; os.environ['TRINO_PASSWORD'] = getpass.getpass('Trino analyst password: '); from utils.observability import query_trino; print(query_trino('SELECT id, email, email_normalized, phone, phone_sanitized FROM iceberg.silver.res_partner ORDER BY id LIMIT 5'))"
+docker compose @stack exec -it -e TRINO_USER=analyst -w /opt/airflow/dags airflow-scheduler python -c "import os, getpass; os.environ['TRINO_PASSWORD'] = getpass.getpass('Trino analyst password: '); from utils.trino_client import query_trino; print(query_trino('SELECT id, email, email_normalized, phone, phone_sanitized FROM iceberg.silver.res_partner ORDER BY id LIMIT 5'))"
 ```
 
 Cấu hình tag hiện tại dùng HASH cho email và SHOW_LAST_4 cho số điện thoại; không kỳ vọng toàn bộ là NULL như bộ policy cũ. Đối chiếu cùng dòng có giá trị gốc bằng platform_admin; bảng rỗng hoặc cột vốn NULL chưa chứng minh masking. Để đối chiếu, dùng lệnh có getpass trên nhưng đổi `TRINO_USER=platform_admin` và nhập đúng mật khẩu của user đó. Kiểm tra analyst bị chặn đọc Bronze bằng cách đổi SQL sang `SELECT id FROM iceberg.bronze.res_partner LIMIT 1`.

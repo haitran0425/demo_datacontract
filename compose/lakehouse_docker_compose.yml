@@ -68,6 +68,14 @@ services:
 
   trino:
     image: trinodb/trino:484
+    mem_limit: 1536m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
     ports:
       - "127.0.0.1:8443:8443"
     environment:

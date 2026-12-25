@@ -27,8 +27,9 @@ Script tạo `.env` từ `.env.example` **nếu chưa có**, tạo hai network e
 - MinIO: root và ba cặp credential Ingest, Transform, Trino.
 - PostgreSQL: `ICEBERG_JDBC_USER=iceberg`, mật khẩu Iceberg/Airflow; nguồn mới theo Compose hiện tại dùng `ODOO_JDBC_USER=odoo`, `ODOO_JDBC_PASSWORD=odoo`. Volume cũ phải dùng mật khẩu đang tồn tại.
 - Ranger: hai mật khẩu database, tài khoản reader; `RANGER_DB_PASSWORD` tối thiểu 8 ký tự, có chữ hoa, chữ thường và số.
-- Trino: điền `TRINO_KEYSTORE_PASSWORD`, `TRINO_INTERNAL_SHARED_SECRET`, `TRINO_AIRFLOW_PASSWORD`, `TRINO_PLATFORM_ADMIN_PASSWORD`; hai mật khẩu user phải khớp hash sẽ tạo ở bước 3.
-- Airflow: hai secret khác nhau, không phải mật khẩu UI. Odoo web: điền đúng `ODOO_DATABASE`, `ODOO_WEB_USER`, `ODOO_WEB_PASSWORD` cho Simulator; `demo/demo` trong template chỉ dùng nếu tài khoản đó tồn tại. `DISCORD_WEBHOOK_URL` tùy chọn.
+- OpenMetadata: `OPENMETADATA_DB_PASSWORD`, `TRINO_OM_USER=openmetadata`, `TRINO_OM_PASSWORD` (khớp hash user `openmetadata` trong `password.db`); `OPENMETADATA_JWT_TOKEN` lấy từ OpenMetadata UI sau khi khởi động lần đầu.
+- Trino: điền `TRINO_KEYSTORE_PASSWORD`, `TRINO_INTERNAL_SHARED_SECRET`, `TRINO_AIRFLOW_PASSWORD`, `TRINO_PLATFORM_ADMIN_PASSWORD`; các mật khẩu user phải khớp hash sẽ tạo ở bước 3.
+- Airflow: hai secret khác nhau (`AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET`) và tài khoản UI `AIRFLOW_ADMIN_USER=admin` / `AIRFLOW_ADMIN_PASSWORD` (dùng chung cho đăng nhập UI Airflow và OpenMetadata Agents). Odoo web: điền đúng `ODOO_DATABASE`, `ODOO_WEB_USER`, `ODOO_WEB_PASSWORD` cho Simulator; `demo/demo` trong template chỉ dùng nếu tài khoản đó tồn tại. `DISCORD_WEBHOOK_URL` tùy chọn.
 
 Sinh một giá trị ngẫu nhiên mỗi lần, dùng riêng cho `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET`, `TRINO_INTERNAL_SHARED_SECRET`; mật khẩu database Airflow nên dùng dạng hex vì nằm trong connection URL:
 
@@ -55,7 +56,7 @@ Các lệnh tận dụng cache hiện có; không xóa image cũ. Các bước k
 
 ### 3. Tạo file tài khoản Trino và chứng chỉ
 
-Làm **mục 2 và 3** trong [docs/ranger.md](docs/ranger.md): tạo bcrypt cho bốn user `platform_admin`, `airflow`, `analyst`, `bi_lead`; tạo keystore, public certificate và truststore.
+Làm **mục 2 và 3** trong [docs/ranger.md](docs/ranger.md): tạo bcrypt cho năm user `platform_admin`, `airflow`, `analyst`, `bi_lead`, `openmetadata`; tạo keystore, public certificate và truststore.
 
 Trước khi đi tiếp phải có bốn file không rỗng:
 
@@ -126,15 +127,17 @@ Script tạo bucket private `lakehouse`, ba policy và ba user từ `.env`. Kỳ
 
 `init-minio.ps1` không xóa dữ liệu, nhưng chạy lại sẽ đồng bộ policy và secret user theo `.env`.
 
-### 7. Bật platform và kiểm tra tiến trình
+### 7. Bật OpenMetadata & platform, kiểm tra tiến trình
 
 ```powershell
+.\scripts\setup.ps1 openmetadata
 .\scripts\setup.ps1 platform
 .\scripts\setup.ps1 status
 ```
 
-Giữ DAG **Pause**, chưa trigger. Kỳ vọng 20 container chạy lâu dài; `airflow-init` và `spark-events-init` Exited (0) là bình thường. `--wait` chỉ kiểm tra healthcheck/trạng thái container mà Compose biết; cần kiểm tra thêm:
+Giữ DAG **Pause**, chưa trigger. Kỳ vọng 23 container chạy lâu dài (20 cụm core + 3 container OpenMetadata: `openmetadata-db`, `openmetadata-opensearch`, `openmetadata-server`); `airflow-init` và `spark-events-init` Exited (0) là bình thường. `--wait` chỉ kiểm tra healthcheck/trạng thái container mà Compose biết; cần kiểm tra thêm:
 
+- OpenMetadata UI http://localhost:8585 (đăng nhập mặc định `admin@open-metadata.org` / `admin`): vào **Settings → Bots → `ingestion-bot`**, copy JWT token vào `OPENMETADATA_JWT_TOKEN` trong `.env` rồi chạy lại `.\scripts\setup.ps1 platform` để nạp vào `airflow-scheduler`.
 - Spark Master http://localhost:8081: hai Worker **ALIVE**, Thrift đăng ký application.
 - Log Thrift có `HiveThriftServer2 started`; log Trino có `SERVER STARTED`, không lỗi tải policy.
 
@@ -156,14 +159,7 @@ docker compose @stack logs --tail 100 trino
 
 #### Đăng nhập UI Airflow
 
-Mở **http://localhost:8082**, dùng username **`admin`**. Lấy mật khẩu Airflow tự sinh bằng lệnh sau, không cần khai báo `$stack`:
-
-```powershell
-docker logs lakehouse-platform-airflow-api-server-1 2>&1 |
-    Select-String 'Password for user'
-```
-
-Dùng mật khẩu trong dòng kết quả để đăng nhập; giữ riêng, không chia sẻ log chứa secret. **`TRINO_AIRFLOW_PASSWORD` là mật khẩu user airflow trên Trino, không phải mật khẩu UI Airflow.** Hai biến `AIRFLOW_JWT_SECRET` và `AIRFLOW_API_SECRET` cũng không phải mật khẩu đăng nhập.
+Mở **http://localhost:8082**, dùng `AIRFLOW_ADMIN_USER` (mặc định **`admin`**) và **`AIRFLOW_ADMIN_PASSWORD`** đã khai báo trong `.env` (`airflow-init` tự ghi file mật khẩu cho `SimpleAuthManager` và OpenMetadata dùng đúng cặp tài khoản này để chạy **Add Agent / Run / Test Suites**). **`TRINO_AIRFLOW_PASSWORD` là mật khẩu user airflow trên Trino, không phải mật khẩu UI Airflow.** Hai biến `AIRFLOW_JWT_SECRET` và `AIRFLOW_API_SECRET` cũng không phải mật khẩu đăng nhập.
 
 Đăng nhập xong, kiểm tra DAG `odoo_bronze_hourly` xuất hiện, không lỗi import và vẫn **Pause** trước bước 9. Trino UI dùng username/password **Trino** tại https://localhost:8443.
 
@@ -198,10 +194,19 @@ Script chỉ đọc nguồn, không trigger DAG. Trong Airflow, tạo **một ma
 
 Bật DAG để Scheduler xử lý. Chờ run hoàn tất, không trigger lặp lại. Bật lịch có thể tạo thêm scheduled run; các run hourly sau dùng lookback mặc định.
 
-Sau DAG success, kiểm tra client HTTPS mà task emit Asset sử dụng:
+Sau DAG success, đồng bộ metadata, hợp đồng ODCS v3.2.0 và cảnh báo Discord (`/slack`) vào OpenMetadata (chạy 1 lần khi khởi tạo bảng mới; các lần chạy DAG sau task `sync_openmetadata` sẽ tự đẩy `manifest.json` + `run_results.json` và chạy Trino Profiler, đồng thời có thể thêm/chạy **Agents** và **Test Suites** trực tiếp trên OpenMetadata UI):
 
 ```powershell
-docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.observability import query_trino; print(query_trino('SELECT COUNT(*) AS metric_rows FROM iceberg.observability.pipeline_batch_metrics'))"
+docker compose @stack exec airflow-scheduler metadata ingest -c /opt/lakehouse/openmetadata/postgres_metadata.yaml
+docker compose @stack exec airflow-scheduler metadata ingest -c /opt/lakehouse/openmetadata/trino_metadata.yaml
+python .\scripts\sync_odcs_to_openmetadata.py
+python .\scripts\init_openmetadata_alerts.py
+```
+
+Kiểm tra kết nối Trino HTTPS từ Scheduler bằng client chuẩn:
+
+```powershell
+docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.trino_client import query_trino; print(query_trino('SELECT 1 AS ok'))"
 ```
 
 Qua Trino/DBeaver, dùng platform_admin để kiểm tra dữ liệu và đối chiếu số dòng nguồn; số dòng Gold phụ thuộc mô hình nghiệp vụ, không cần bằng Bronze:
@@ -221,6 +226,7 @@ Kiểm thử đúng/sai mật khẩu, allow/deny, masking và audit theo **mục
 | Odoo | http://localhost:8069 |
 | Simulator / Swagger | http://localhost:8090 / http://localhost:8090/docs |
 | Ranger Admin | http://localhost:6080 |
+| OpenMetadata UI (Catalog, Lineage, Contract, Observability) | http://localhost:8585 |
 | Trino (HTTPS) | https://localhost:8443 |
 | MinIO Console | http://localhost:9001 |
 | [Airflow — user admin, cách lấy mật khẩu](#airflow-login) | http://localhost:8082 |

@@ -138,50 +138,6 @@ def _extract_context_meta(context: dict) -> tuple[str, str, str, int | None]:
     return dag_id, task_id, run_id, try_number
 
 
-def build_wap_audit_warning_callback(layer: str) -> Callable[[dict], None]:
-    """Return an Airflow on_success_callback that alerts Discord on dbt test soft warnings."""
-
-    def _on_wap_audit_success(context: dict) -> None:
-        dag_id, task_id, run_id, try_number = _extract_context_meta(context)
-        summary = load_dbt_test_summary(dag_id, task_id, run_id, try_number)
-        warnings = summary["warnings"]
-        if not warnings:
-            print(
-                f"[alerts] WAP audit ({layer}) passed with 0 soft warnings "
-                f"(passed={summary['passed']})."
-            )
-            return
-
-        audit_branch = format_wap_branch_name(run_id)
-        fields = {
-            "DAG": f"`{dag_id}`",
-            "Task": f"`{task_id}`",
-            "Layer": f"`{layer}`",
-            "Run ID": f"`{run_id}`",
-            "Audit Branch": f"`{audit_branch}`",
-            "Summary": f"{len(warnings)} warning(s), {summary['passed']} passed",
-            "Warned Tests": _format_test_bullets(warnings),
-            "Impact": "Soft threshold exceeded — pipeline continued to `publish_wap`.",
-        }
-
-        print(
-            f"[alerts] WAP audit ({layer}) triggered {len(warnings)} soft warning(s); "
-            "sending Discord WARNING alert."
-        )
-        send_airflow_discord_alert(
-            title=f"WAP audit soft warning ({layer})",
-            description=(
-                "One or more dbt data quality tests exceeded their soft warning threshold. "
-                "Data was still allowed to publish to `main`; review the flagged rows."
-            ),
-            severity="WARNING",
-            fields=fields,
-            source="airflow-dbt-wap",
-        )
-
-    return _on_wap_audit_success
-
-
 def build_wap_audit_failure_callback(layer: str) -> Callable[[dict], None]:
     """Return an Airflow on_failure_callback that alerts Discord on WAP audit failures."""
 

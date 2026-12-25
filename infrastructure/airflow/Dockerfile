@@ -16,5 +16,19 @@ RUN python -m venv /home/airflow/dbt-venv \
 RUN python -m venv /home/airflow/datacontract-venv \
     && /home/airflow/datacontract-venv/bin/pip install --no-cache-dir "datacontract-cli[postgres,trino]"
 
-RUN python -m pip install --no-cache-dir "apache-airflow==3.3.2" "astronomer-cosmos==1.14.2" \
-    && python -m pip check
+USER root
+RUN mkdir -p /opt/lakehouse/dbt-artifacts /opt/airflow/dags /opt/airflow/dag_generated_configs /opt/airflow/auth \
+    && chown -R 50000:0 /opt/lakehouse /opt/airflow/dags /opt/airflow/dag_generated_configs /opt/airflow/auth
+
+USER airflow
+ARG OPENMETADATA_INGESTION_VERSION=2.1.2.0
+RUN python -m pip install --no-cache-dir \
+       "apache-airflow==3.3.2" \
+       "astronomer-cosmos==1.14.2" \
+       "openmetadata-managed-apis==${OPENMETADATA_INGESTION_VERSION}" \
+       "openmetadata-ingestion[trino,postgres,dbt,pii-processor]==${OPENMETADATA_INGESTION_VERSION}" \
+       "aiobotocore>=3.9.2" \
+       "huggingface-hub<1.20" \
+       "cachetools>=5.3,<8" \
+    && python -m pip check \
+    && python -c "import openmetadata_managed_apis.workflows.ingestion.registry"
