@@ -4,7 +4,7 @@ Phạm vi: Ranger kiểm soát truy cập **qua Trino**. Spark và dbt/Spark Thr
 
 ## 1. Phạm vi và biến cấu hình
 
-Thứ tự cài lần đầu nằm trong [README](../README.md). Tài liệu này cung cấp chi tiết cho các bước bảo mật được README dẫn tới; không cần chạy toàn bộ tài liệu trước khi bắt đầu README. Chạy PowerShell tại thư mục gốc repo.
+Thứ tự cài lần đầu nằm trong [docs/SETUP.md](SETUP.md). Tài liệu này cung cấp chi tiết cho các bước bảo mật được `docs/SETUP.md` dẫn tới; không cần chạy toàn bộ tài liệu trước khi bắt đầu cài đặt. Chạy PowerShell tại thư mục gốc repo.
 
 | Biến | Ý nghĩa |
 |---|---|
@@ -21,7 +21,7 @@ Thứ tự cài lần đầu nằm trong [README](../README.md). Tài liệu nà
 
 `RANGER_DB_PASSWORD` cần tối thiểu 8 ký tự, có chữ hoa, chữ thường và số. Tài khoản Ranger UI và tài khoản Trino độc lập dù cùng tên. Không copy mật khẩu thực tế vào repo.
 
-Sinh secret và tạo network bằng bước 1 trong README (`setup.ps1 prepare`). Ranger và platform là hai Compose project riêng; Admin/Solr/Trino giao tiếp qua `lakehouse-security`, database Ranger ở network riêng.
+Sinh secret và tạo network bằng bước 1 trong `docs/SETUP.md` (`setup.ps1 prepare`). Ranger và platform là hai Compose project riêng; Admin/Solr/Trino giao tiếp qua `lakehouse-security`, database Ranger ở network riêng.
 
 ## 2. Tạo tài khoản Trino
 
@@ -74,11 +74,11 @@ docker run --rm -it `
 
 ## 4. Ranger initializer và JDBC metadata lookup
 
-Bước 5 README bật Ranger và chạy `scripts/init_ranger.py` với cấu hình `infrastructure/ranger/ranger_config.json`; không còn dùng file export policy cũ. Script quản lý user, service, role, security zone, policy và tag. Tài khoản user mới trong Ranger có role UI **User**; tài khoản Trino cùng tên được xác thực riêng qua password.db.
+Bước 5 trong `docs/SETUP.md` bật Ranger và chạy `scripts/init_ranger.py` với cấu hình `infrastructure/ranger/ranger_config.json`; không còn dùng file export policy cũ. Script quản lý user, service, role, security zone, policy và tag. Tài khoản user mới trong Ranger có role UI **User**; tài khoản Trino cùng tên được xác thực riêng qua password.db.
 
 `--prune` còn xóa policy Trino và role ngoài cấu hình quản lý, kể cả policy mặc định. Chỉ dùng như hướng dẫn cho instance mới; với hệ thống đã tùy chỉnh, export dự phòng và xem xét thay đổi trước. `--dry-run` chỉ đọc API/in các thao tác dự kiến. Script không đổi password user Ranger đã tồn tại; hai biến reader phải khớp tài khoản trên Ranger.
 
-Sau khi Trino đã bật và catalog đã bootstrap (bước 8 README), vào **Service Manager → Lakehouse Trino → Edit**, kiểm tra:
+Sau khi Trino đã bật và catalog đã bootstrap (bước 8 trong `docs/SETUP.md`), vào **Service Manager → Lakehouse Trino → Edit**, kiểm tra:
 
 | Trường | Giá trị / tác dụng |
 |---|---|
@@ -101,9 +101,9 @@ Lookup đã được kiểm thử catalog/schema/table/column: chọn lần lư�
 
 ## 5. Bật platform và xác nhận
 
-Khởi động và bootstrap theo thứ tự README. Trino nhận tài khoản reader qua biến môi trường, lấy policy của `lakehouse_trino`, và gửi audit tới core Solr `ranger_audits`. Các lệnh sau dùng biến `$stack` khai báo ở bước 7 README.
+Khởi động và bootstrap theo thứ tự trong `docs/SETUP.md`. Trino nhận tài khoản reader qua biến môi trường, lấy policy của `lakehouse_trino`, và gửi audit tới core Solr `ranger_audits`. Các lệnh sau dùng biến `$stack` khai báo ở bước 7 của `docs/SETUP.md`.
 
-Sau khi sửa cấu hình trên stack đã chạy, khai báo `$stack` theo README rồi áp dụng:
+Sau khi sửa cấu hình trên stack đã chạy, khai báo `$stack` theo `docs/SETUP.md` rồi áp dụng:
 
 ```powershell
 docker compose @stack up -d --no-deps trino airflow-scheduler

@@ -36,7 +36,7 @@ function Assert-LocalFiles {
     foreach ($relativePath in $Paths) {
         $path = Join-Path $projectRoot $relativePath
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw "Missing file: $relativePath. Follow the README security preparation step."
+            throw "Missing file: $relativePath. Follow the docs/SETUP.md security preparation step."
         }
         if ((Get-Item -LiteralPath $path).Length -eq 0) {
             throw "Empty file: $relativePath."
@@ -79,7 +79,7 @@ function Start-Platform {
         'infrastructure/trino/tls/trino.crt'
     )
     Invoke-Compose $platform @('up', '-d', '--wait', '--wait-timeout', '180', '--no-build', '--pull', 'never')
-    Write-Host 'Containers started. Also verify Spark workers, Thrift and Trino logs as described in README.'
+    Write-Host 'Containers started. Also verify Spark workers, Thrift and Trino logs as described in docs/SETUP.md.'
 }
 
 Invoke-DockerChecked info --format '{{.ServerVersion}}'

@@ -1,257 +1,124 @@
-# Lakehouse 
+# Lakehouse Data Contract Platform
 
-Lab Docker: **Odoo/PostgreSQL → Spark → Iceberg/MinIO → Trino**, điều phối bằng Airflow + dbt; Ranger kiểm soát truy cập qua Trino.
+Nền tảng **Data Lakehouse** triển khai trọn gói trên Docker theo kiến trúc **Medallion (Bronze → Silver → Gold)** kết hợp **Data Contract chuẩn ODCS v3.2.0** xuyên suốt từ khâu phát triển (*Shift-Left CI/CD*), thực thi pipeline (*Runtime Enforcement*) cho tới quản trị, theo dõi chất lượng và cảnh báo sự cố (*Catalog, Lineage & Observability*).
 
-Spark gồm 1 Master, 2 Worker và History Server. Ingestion từ Scheduler và dbt qua Spark Thrift dùng chung hai Worker; Thrift cấp phát động 0–2 executor. Cấu hình tài nguyên nằm trong `compose/spark_standalone_compose.yml`.
+---
 
-MinIO gồm **4 node × 1 volume, EC:2**, qua Nginx tại `http://minio:9000`. Cụm cùng một Docker host, chưa HA ở tầng host/proxy.
+## 1. Tổng quan dự án
 
-## Setup lần đầu — chạy lần lượt từ bước 1 đến 9
+Hệ thống mô phỏng luồng dữ liệu nghiệp vụ bán hàng từ **Odoo ERP (PostgreSQL)** sang **Lakehouse Apache Iceberg** lưu trữ trên cụm **MinIO (4 node, EC:2)**, phục vụ truy vấn phân tích qua **Trino HTTPS** với phân quyền tập trung bằng **Apache Ranger** và quản trị dữ liệu tập trung bằng **OpenMetadata `2.1.2`**:
 
-README là hướng dẫn thứ tự chính. [docs/ranger.md](docs/ranger.md) giải thích tài khoản, chứng chỉ, JDBC lookup và kiểm thử bảo mật; chỉ chuyển sang mục được chỉ định rồi quay lại đây.
+- **Nguồn dữ liệu & giả lập:** Odoo ERP + PostgreSQL (`res_partner`, `product_template`, `product_product`, `sale_order`, `sale_order_line`) và dịch vụ `simulator` tạo dữ liệu giao dịch theo batch.
+- **Lưu trữ & định dạng bảng:** Cụm MinIO 4 node (EC:2) sau Nginx + **Apache Iceberg** (hỗ trợ branching/WAP và time-travel).
+- **Xử lý & chuyển đổi:**
+  - **Bronze:** PySpark Standalone (1 Master, 2 Workers) đọc tăng dần từ PostgreSQL và ghi Iceberg.
+  - **Silver & Gold:** `dbt Core` kết nối **Spark Thrift Server**, áp dụng mô hình **Iceberg WAP (`Write → Audit → Publish`)** để cô lập dữ liệu kiểm thử trước khi công bố lên nhánh `main`.
+- **Điều phối:** **Apache Airflow `3.3.2`** (`LocalExecutor`), đồng thời chạy trực tiếp **OpenMetadata Managed APIs (`2.1.2.0`)** nên không cần dựng thêm cụm Airflow thứ 2.
+- **Truy vấn & Bảo mật:** **Trino HTTPS** tích hợp plugin **Apache Ranger** kiểm soát truy cập theo role/zone và tự động masking cột dữ liệu nhạy cảm (PII).
+- **Quản trị & Quan sát dữ liệu:** **OpenMetadata `2.1.2`** (3 container tinh gọn: PostgreSQL, OpenSearch, Server) hiển thị Data Catalog, Lineage đa tầng, Data Contract UI, kết quả kiểm thử chất lượng, Profiler và bắn cảnh báo sự cố qua **Discord**.
 
-Máy đã setup và còn volume dùng phần **Dừng và mở lại** ở cuối. Nếu chỉ làm trống các bảng Iceberg nhưng giữ Odoo, IAM, policy và chứng chỉ, giữ nguyên các cấu hình đó; sau khi mở hệ thống, chạy lại bước 8 rồi bước 9. Không chạy lại bootstrap IAM/policy để reset dữ liệu.
+---
 
-Yêu cầu: Docker Desktop ở chế độ Linux containers, Docker Compose v2 hỗ trợ `--wait` và `pull_policy: build`, PowerShell, Python 3.10+ trên máy host (cho `init_ranger.py`). Mở PowerShell tại thư mục gốc repo.
+## 2. Kiến trúc áp dụng Data Contract
 
-### 1. Chuẩn bị .env và network
+Dự án lấy thư mục [`contracts/`](contracts/) gồm **16 file chuẩn ODCS v3.2.0 (`*.odcs.yaml`)** trong Git làm **nguồn chuẩn duy nhất (*Single Source of Truth*)**, tự động kiểm soát dữ liệu qua **5 lớp phòng vệ** nối tiếp nhau:
 
-```powershell
-.\scripts\setup.ps1 prepare
+```mermaid
+flowchart LR
+    Git["Git: contracts/**/*.odcs.yaml<br/>(ODCS v3.2.0 - Single Source of Truth)"]
+
+    subgraph CI["Lớp 1: Shift-Left CI/CD (GitHub Actions)"]
+        CLI["datacontract-cli<br/>lint & breaking check"]
+        Pytest["pytest<br/>dbt Gold sync & Ranger PII check"]
+    end
+
+    subgraph Runtime["Lớp 2 - 4: Runtime Enforcement (Airflow 3.3.2)"]
+        Bronze["Bronze: Spark Schema Gate<br/>(Đọc contracts/bronze/*.odcs.yaml)<br/>Lỗi -> Quarantine + exit 42"]
+        Silver["Silver: dbt + Iceberg WAP<br/>(Write -> Audit -> Publish)<br/>Lỗi error -> Chặn nhánh main"]
+        Gold["Gold: dbt Model Contract (enforced)<br/>+ Iceberg WAP + Airflow DeadlineAlert<br/>(Đọc SLA từ contracts/gold/)"]
+        Bronze --> Silver --> Gold
+    end
+
+    subgraph Gov["Lớp 5: Governance, Security & Observability"]
+        Ranger["Apache Ranger + Trino HTTPS<br/>(Tự động sync tag & policy masking PII)"]
+        OM["OpenMetadata 2.1.2<br/>Catalog | Lineage | Contract UI<br/>Observability & UI Agents (Airflow 3.3.2)"]
+        Discord["Discord Alerts<br/>(Pipeline, Schema Drift, SLA, Quality)"]
+    end
+
+    Git --> CLI & Pytest
+    Git --> Bronze & Gold & Ranger & OM
+    Gold -->|"sync_openmetadata<br/>(manifest + run_results + Profiler)"| OM
+    Bronze & Gold & OM --> Discord
 ```
 
-Script tạo `.env` từ `.env.example` **nếu chưa có**, tạo hai network external `odoo-datalake-v2` và `lakehouse-security` nếu thiếu. Hai network nội bộ còn lại do Compose tạo. File `.env` hiện có được giữ nguyên.
+### Chi tiết 5 lớp kiểm tra Data Contract
 
-Điền các giá trị còn trống trong `.env` trước bước 2:
+| Lớp | Mục tiêu kiểm soát | Công cụ thực thi | Hành động khi vi phạm |
+|---|---|---|---|
+| **1. Git & CI/CD** (*Shift-Left*) | Cú pháp chuẩn ODCS v3.2.0, phát hiện thay đổi phá vỡ cấu trúc (*breaking changes*), kiểm tra đồng bộ cột Gold và danh sách PII | `datacontract-cli` (`lint`, `breaking`) + `pytest` trong [`.github/workflows/data-contract-ci.yml`](.github/workflows/data-contract-ci.yml) | Đỏ CI, chặn merge PR trước khi code vào `main` |
+| **2. Tầng Bronze** | Schema đầu vào từ Odoo (cột bắt buộc, kiểu dữ liệu, kiểm soát schema drift) | Spark Schema Gate ([`spark/jobs/common/bronze.py`](spark/jobs/common/bronze.py)) đọc trực tiếp `contracts/bronze/*.odcs.yaml` | Chặn ghi vào Bronze, đẩy bản ghi lỗi sang `iceberg.quarantine.bronze_dead_letter`, bắn Discord và dừng job (`exit 42`) |
+| **3. Tầng Silver** | Chất lượng dữ liệu (`not_null`, `unique`, logic nghiệp vụ) | `dbt test` trên nhánh Iceberg WAP cô lập `audit_<run_id>` ([`airflow/dags/task_groups/dbt_wap.py`](airflow/dags/task_groups/dbt_wap.py)) | Test mức `error` fail → chặn `Publish`, nhánh `main` giữ nguyên dữ liệu sạch cũ; test mức `warn` ghi nhận vào `run_results.json` |
+| **4. Tầng Gold** | Schema cứng đầu ra + chất lượng mô hình Star Schema (SCD2, khóa ngoại) + SLA Freshness | `dbt Model Contract (enforced: true)` khớp 1-1 với `contracts/gold/*.odcs.yaml` + Iceberg WAP + Airflow `DeadlineAlert` ([`airflow/dags/odoo_hourly.py`](airflow/dags/odoo_hourly.py)) | Sai schema → dừng ngay bước `Write`; fail test → chặn `Publish`; quá hạn SLA (budget 15p / SLO 75p) → `SyncCallback` bắn alert `CRITICAL` về Discord |
+| **5. Bảo mật & Quản trị** | Che dữ liệu nhạy cảm PII + hiển thị hợp đồng, Lineage, Observability & sự cố | [`scripts/init_ranger.py`](scripts/init_ranger.py) (sync PII từ ODCS sang Ranger) + **OpenMetadata `2.1.2`** ([`airflow/dags/utils/openmetadata.py`](airflow/dags/utils/openmetadata.py), [`scripts/sync_odcs_to_openmetadata.py`](scripts/sync_odcs_to_openmetadata.py), [`scripts/init_openmetadata_alerts.py`](scripts/init_openmetadata_alerts.py)) | Mask tự động cột PII qua Trino; cập nhật trạng thái hợp đồng & 70+ kết quả test lên OpenMetadata UI, bắn Discord (`/slack`) và theo dõi Incident |
 
-- MinIO: root và ba cặp credential Ingest, Transform, Trino.
-- PostgreSQL: `ICEBERG_JDBC_USER=iceberg`, mật khẩu Iceberg/Airflow; nguồn mới theo Compose hiện tại dùng `ODOO_JDBC_USER=odoo`, `ODOO_JDBC_PASSWORD=odoo`. Volume cũ phải dùng mật khẩu đang tồn tại.
-- Ranger: hai mật khẩu database, tài khoản reader; `RANGER_DB_PASSWORD` tối thiểu 8 ký tự, có chữ hoa, chữ thường và số.
-- OpenMetadata: `OPENMETADATA_DB_PASSWORD`, `TRINO_OM_USER=openmetadata`, `TRINO_OM_PASSWORD` (khớp hash user `openmetadata` trong `password.db`); `OPENMETADATA_JWT_TOKEN` lấy từ OpenMetadata UI sau khi khởi động lần đầu.
-- Trino: điền `TRINO_KEYSTORE_PASSWORD`, `TRINO_INTERNAL_SHARED_SECRET`, `TRINO_AIRFLOW_PASSWORD`, `TRINO_PLATFORM_ADMIN_PASSWORD`; các mật khẩu user phải khớp hash sẽ tạo ở bước 3.
-- Airflow: hai secret khác nhau (`AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET`) và tài khoản UI `AIRFLOW_ADMIN_USER=admin` / `AIRFLOW_ADMIN_PASSWORD` (dùng chung cho đăng nhập UI Airflow và OpenMetadata Agents). Odoo web: điền đúng `ODOO_DATABASE`, `ODOO_WEB_USER`, `ODOO_WEB_PASSWORD` cho Simulator; `demo/demo` trong template chỉ dùng nếu tài khoản đó tồn tại. `DISCORD_WEBHOOK_URL` tùy chọn.
+### Phân vai các công cụ Data Contract chính
 
-Sinh một giá trị ngẫu nhiên mỗi lần, dùng riêng cho `AIRFLOW_JWT_SECRET`, `AIRFLOW_API_SECRET`, `TRINO_INTERNAL_SHARED_SECRET`; mật khẩu database Airflow nên dùng dạng hex vì nằm trong connection URL:
+- **`Data Contract CLI`:** Hoạt động ở giai đoạn phát triển & CI/CD để validate cú pháp ODCS (`lint`) và ngăn chặn breaking changes (`breaking`) trước khi triển khai.
+- **`Spark + dbt (Iceberg WAP) + Airflow SLA`:** Thực thi ràng buộc hợp đồng trực tiếp khi ETL chạy (chặn dữ liệu xấu ở Quarantine hoặc nhánh `audit`, giám sát độ trễ SLA).
+- **`OpenMetadata 2.1.2` (tích hợp trực tiếp Airflow `3.3.2`):** Đóng vai trò trung tâm quản trị cho Data Consumer (DA/BI/Nghiệp vụ), Data Owner và Data Engineer — hiển thị **Data Catalog**, **Lineage** đa tầng, **Contract UI** (đồng bộ 1 chiều từ Git), **Observability** (nhận `manifest.json` + `run_results.json` của WAP, chạy Trino Profiler & UI Agents/Test Suites) và cảnh báo sự cố.
 
-```powershell
-$secretBytes = New-Object byte[] 32
-$generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-$generator.GetBytes($secretBytes)
-$generator.Dispose()
-[System.BitConverter]::ToString($secretBytes).Replace('-', '')
-```
+---
 
-Các file secret không được commit. Đổi `.env` không tự đổi mật khẩu database/user đã lưu trên volume.
-
-### 2. Tải image công khai và build image của dự án
-
-```powershell
-.\scripts\setup.ps1 pull
-.\scripts\setup.ps1 build
-```
-
-`pull` tải image Odoo, PostgreSQL, Nginx, Spark, Airflow, Trino, Ranger và công cụ htpasswd. `build` tạo image Simulator, MinIO, MinIO Client, Spark Thrift và Scheduler/dbt; Dockerfile tải thêm base image/dependency khi cần. Lần đầu cần Internet và có thể mất nhiều thời gian.
-
-Các lệnh tận dụng cache hiện có; không xóa image cũ. Các bước khởi động bên dưới dùng `--no-build --pull never`, nên thiếu image thì dừng báo lỗi thay vì ngầm build/pull.
-
-### 3. Tạo file tài khoản Trino và chứng chỉ
-
-Làm **mục 2 và 3** trong [docs/ranger.md](docs/ranger.md): tạo bcrypt cho năm user `platform_admin`, `airflow`, `analyst`, `bi_lead`, `openmetadata`; tạo keystore, public certificate và truststore.
-
-Trước khi đi tiếp phải có bốn file không rỗng:
+## 3. Cấu trúc thư mục chính
 
 ```text
-infrastructure/trino/password.db
-infrastructure/trino/tls/trino.p12
-infrastructure/trino/tls/trino.crt
-infrastructure/trino/tls/ranger-trino-truststore.jks
+├── contracts/                  # 16 file Data Contract chuẩn ODCS v3.2.0 (bronze, silver, gold)
+├── compose/                    # Docker Compose: source (Odoo), lakehouse, spark, airflow, ranger, openmetadata
+├── infrastructure/
+│   ├── airflow/                # Dockerfile Airflow 3.3.2 (cài sẵn Spark client, dbt, datacontract-cli, OpenMetadata 2.1.2)
+│   ├── openmetadata/           # Cấu hình ingestion (Postgres, Trino Metadata, dbt Artifacts, Trino Profiler)
+│   ├── ranger/                 # Cấu hình RBAC, security zones, PII masking policies (ranger_config.json)
+│   └── trino/                  # Cấu hình Trino HTTPS + Iceberg catalog + Ranger plugin
+├── airflow/dags/               # DAG điều phối (odoo_hourly.py), task groups (bronze, dbt_wap), SLA alerts & sync_openmetadata
+├── spark/jobs/                 # Spark Bronze ingestion & Schema Contract Gate (Quarantine)
+├── dbt/                        # Models Silver & Gold (enforced Model Contracts), Iceberg WAP macros & tests
+├── simulator/                  # Dịch vụ giả lập dữ liệu nghiệp vụ Odoo qua XML-RPC
+├── scripts/                    # Tự động hóa setup/start/stop, sync ODCS -> OpenMetadata, init Ranger & Discord alerts
+├── tests/                      # Unit tests kiểm tra ODCS, đồng bộ dbt/Ranger và cấu hình OpenMetadata (pytest)
+├── docs/                       # Tài liệu cài đặt (SETUP.md), bảo mật (ranger.md), xử lý sự cố (RUNBOOK.md)
+└── .github/workflows/          # GitHub Actions CI (datacontract lint/breaking + pytest)
 ```
 
-Mật khẩu Trino airflow khớp `TRINO_AIRFLOW_PASSWORD`; platform_admin khớp `TRINO_PLATFORM_ADMIN_PASSWORD`. Giữ mật khẩu truststore để cấu hình lookup ở bước 8. **Máy đã có các file đang dùng thì giữ nguyên**, không tạo đè.
+---
 
-### 4. Bật nguồn Odoo và tạo database dùng chung
+## 4. Khởi chạy nhanh & Tài liệu chi tiết
 
-```powershell
-.\scripts\setup.ps1 source
-```
+### Tài liệu hướng dẫn
+- **Cài đặt lần đầu & vận hành từng bước (1 → 9):** [docs/SETUP.md](docs/SETUP.md)
+- **Cấu hình bảo mật Apache Ranger & HTTPS Trino:** [docs/ranger.md](docs/ranger.md)
+- **Sổ tay xử lý sự cố pipeline (Runbook):** [docs/RUNBOOK.md](docs/RUNBOOK.md)
 
-Mở http://localhost:8069; với nguồn mới, tạo database đúng `ODOO_DATABASE` (mặc định `odoo_db`), bật Demo Data và cài Sales. Điền tài khoản web Odoo phù hợp vào `ODOO_WEB_USER`/`ODOO_WEB_PASSWORD` nếu dùng Simulator. Nếu sửa hai biến này, chạy lại `setup.ps1 source` để áp dụng vào container.
-
-Với Odoo đã có dữ liệu, không tạo lại database. Simulator có thể báo trạng thái degraded trước khi database Odoo được tạo; container healthy chưa chứng minh kết nối Odoo đã đúng. Xem chi tiết tại http://localhost:8090/api/health.
-
-Tạo database `iceberg_catalog`, `airflow` và các role tương ứng:
+### Lệnh thao tác nhanh (PowerShell tại thư mục gốc repo)
 
 ```powershell
-.\scripts\init-postgres.ps1
-```
+# Kiểm tra hợp đồng ODCS & bộ unit tests cục bộ
+python .\scripts\sync_contracts.py --validate --check
+python -m pytest -v tests/
 
-Script chỉ tạo role/database còn thiếu; không cập nhật mật khẩu role cũ. Kỳ vọng bảng kết quả gồm `airflow → airflow`, `iceberg_catalog → iceberg`.
-
-### 5. Bật Ranger và bootstrap quyền
-
-```powershell
-.\scripts\setup.ps1 ranger
-```
-
-Script đợi trang đăng nhập Ranger sẵn sàng. Vào http://localhost:6080, kiểm tra đăng nhập `admin` bằng mật khẩu Ranger của lần khởi tạo. Trang đăng nhập mở được chưa bảo đảm bootstrap database đã thành công.
-
-**Chỉ với Ranger mới**, áp dụng cấu hình trong `infrastructure/ranger/ranger_config.json`:
-
-```powershell
-python .\scripts\init_ranger.py --prune
-```
-
-Script đồng bộ user, service, role, security zone, policy và tag. `--prune` xóa policy Trino/role không nằm trong cấu hình quản lý, kể cả policy mặc định; không dùng tùy tiện trên máy đã tùy chỉnh quyền. Với máy đang có cấu hình đúng, **bỏ qua lệnh này**; xem trước thay đổi bằng `python .\scripts\init_ranger.py --dry-run` khi cần.
-
-Tài khoản reader tải policy khác tài khoản Trino dùng JDBC lookup. Chưa Test Connection tới Trino ở bước này; Trino sẽ bật ở bước 7. Không cần import file export policy cũ.
-
-### 6. Bật MinIO và bootstrap bucket/IAM
-
-```powershell
-.\scripts\setup.ps1 minio
-```
-
-Đợi bốn node và Nginx healthy. **Chỉ với cụm mới chưa có bucket/IAM**, chạy:
-
-```powershell
-.\scripts\init-minio.ps1
-```
-
-Script tạo bucket private `lakehouse`, ba policy và ba user từ `.env`. Kỳ vọng 4 drive online, EC:2, ba user enabled. Máy giữ volume và IAM đã đúng thì bỏ qua lệnh bootstrap.
-
-| Credential | Thành phần dùng | Quyền object storage |
-|---|---|---|
-| Ingest | Scheduler/Spark ingestion | Đọc/ghi/xóa Bronze, Observability, Quarantine |
-| Transform | Spark Thrift/dbt | Đọc Bronze; đọc/ghi/xóa Silver, Gold, Observability |
-| Trino | Trino | Đọc Bronze, Silver, Gold, Observability, Quarantine |
-
-`init-minio.ps1` không xóa dữ liệu, nhưng chạy lại sẽ đồng bộ policy và secret user theo `.env`.
-
-### 7. Bật OpenMetadata & platform, kiểm tra tiến trình
-
-```powershell
-.\scripts\setup.ps1 openmetadata
-.\scripts\setup.ps1 platform
+# Khởi động / kiểm tra trạng thái / dừng toàn bộ cụm đã setup
+.\scripts\setup.ps1 start
 .\scripts\setup.ps1 status
-```
-
-Giữ DAG **Pause**, chưa trigger. Kỳ vọng 23 container chạy lâu dài (20 cụm core + 3 container OpenMetadata: `openmetadata-db`, `openmetadata-opensearch`, `openmetadata-server`); `airflow-init` và `spark-events-init` Exited (0) là bình thường. `--wait` chỉ kiểm tra healthcheck/trạng thái container mà Compose biết; cần kiểm tra thêm:
-
-- OpenMetadata UI http://localhost:8585 (đăng nhập mặc định `admin@open-metadata.org` / `admin`): vào **Settings → Bots → `ingestion-bot`**, copy JWT token vào `OPENMETADATA_JWT_TOKEN` trong `.env` rồi chạy lại `.\scripts\setup.ps1 platform` để nạp vào `airflow-scheduler`.
-- Spark Master http://localhost:8081: hai Worker **ALIVE**, Thrift đăng ký application.
-- Log Thrift có `HiveThriftServer2 started`; log Trino có `SERVER STARTED`, không lỗi tải policy.
-
-Khai báo một lần cho các lệnh Compose nâng cao bên dưới; mở PowerShell mới thì khai báo lại:
-
-```powershell
-$stack = @(
-    '--project-directory', '.', '--env-file', '.env',
-    '-f', '.\compose\lakehouse_docker_compose.yml',
-    '-f', '.\compose\spark_standalone_compose.yml',
-    '-f', '.\compose\airflow_compose.yml',
-    '--profile', 'airflow'
-)
-docker compose @stack logs --tail 80 spark-thrift
-docker compose @stack logs --tail 100 trino
-```
-
-<a id="airflow-login"></a>
-
-#### Đăng nhập UI Airflow
-
-Mở **http://localhost:8082**, dùng `AIRFLOW_ADMIN_USER` (mặc định **`admin`**) và **`AIRFLOW_ADMIN_PASSWORD`** đã khai báo trong `.env` (`airflow-init` tự ghi file mật khẩu cho `SimpleAuthManager` và OpenMetadata dùng đúng cặp tài khoản này để chạy **Add Agent / Run / Test Suites**). **`TRINO_AIRFLOW_PASSWORD` là mật khẩu user airflow trên Trino, không phải mật khẩu UI Airflow.** Hai biến `AIRFLOW_JWT_SECRET` và `AIRFLOW_API_SECRET` cũng không phải mật khẩu đăng nhập.
-
-Đăng nhập xong, kiểm tra DAG `odoo_bronze_hourly` xuất hiện, không lỗi import và vẫn **Pause** trước bước 9. Trino UI dùng username/password **Trino** tại https://localhost:8443.
-
-### 8. Bootstrap namespace; kiểm tra metadata lookup nếu cần
-
-Sau khi Thrift sẵn sàng:
-
-```powershell
-.\scripts\setup.ps1 catalog
-```
-
-Kỳ vọng sáu dòng `Namespace ready`: default, dbt_test, bronze, silver, gold, observability. Script không tạo bảng nghiệp vụ; DAG tạo bảng ở lượt chạy đầu. **Chạy lại sau mỗi lần reset catalog** để tránh `SCHEMA_NOT_FOUND: iceberg.default`.
-
-**Tùy chọn cho giao diện soạn policy:** cấu hình JDBC lookup theo **mục 4** của [docs/ranger.md](docs/ranger.md): điền password Trino platform_admin và URL HTTPS kèm truststore, **Test Connection → Save**. Lookup giúp chọn catalog/schema/table/column khi viết policy, không phải điều kiện để pipeline chạy hoặc để plugin tải policy. Cấu hình lookup đã hoạt động thì giữ nguyên; bảng/cột nghiệp vụ chỉ xuất hiện sau khi pipeline tạo chúng.
-
-### 9. Chạy lượt nạp đầu và kiểm thử
-
-Đăng nhập [UI Airflow theo hướng dẫn ở bước 7](#airflow-login) trước khi trigger. DAG `odoo_bronze_hourly`: **Bronze → Silver Write/Audit/Publish → Gold Write/Audit/Publish**. Ingestion lọc theo `write_date`, nên Success vẫn có thể đọc 0 dòng nếu cửa sổ quá hẹp.
-
-Tính lookback từ dữ liệu nguồn ngay trước lượt chạy:
-
-```powershell
-.\scripts\initial-load-window.ps1
-```
-
-Script chỉ đọc nguồn, không trigger DAG. Trong Airflow, tạo **một manual run mới**:
-
-| Tham số | Giá trị |
-|---|---|
-| `lookback_hours_override` | Số `suggested_lookback_hours` vừa tính; không dùng cố định số của máy khác |
-| Các `lookback_<tên bảng>` | Để trống để dùng giá trị chung |
-
-Bật DAG để Scheduler xử lý. Chờ run hoàn tất, không trigger lặp lại. Bật lịch có thể tạo thêm scheduled run; các run hourly sau dùng lookback mặc định.
-
-Sau DAG success, đồng bộ metadata, hợp đồng ODCS v3.2.0 và cảnh báo Discord (`/slack`) vào OpenMetadata (chạy 1 lần khi khởi tạo bảng mới; các lần chạy DAG sau task `sync_openmetadata` sẽ tự đẩy `manifest.json` + `run_results.json` và chạy Trino Profiler, đồng thời có thể thêm/chạy **Agents** và **Test Suites** trực tiếp trên OpenMetadata UI):
-
-```powershell
-docker compose @stack exec airflow-scheduler metadata ingest -c /opt/lakehouse/openmetadata/postgres_metadata.yaml
-docker compose @stack exec airflow-scheduler metadata ingest -c /opt/lakehouse/openmetadata/trino_metadata.yaml
-python .\scripts\sync_odcs_to_openmetadata.py
-python .\scripts\init_openmetadata_alerts.py
-```
-
-Kiểm tra kết nối Trino HTTPS từ Scheduler bằng client chuẩn:
-
-```powershell
-docker compose @stack exec -w /opt/airflow/dags airflow-scheduler python -c "from utils.trino_client import query_trino; print(query_trino('SELECT 1 AS ok'))"
-```
-
-Qua Trino/DBeaver, dùng platform_admin để kiểm tra dữ liệu và đối chiếu số dòng nguồn; số dòng Gold phụ thuộc mô hình nghiệp vụ, không cần bằng Bronze:
-
-```sql
-SELECT COUNT(*) FROM iceberg.bronze.res_partner;
-SELECT COUNT(*) FROM iceberg.silver.res_partner;
-SELECT COUNT(*) FROM iceberg.gold.fact_sales;
-```
-
-Kiểm thử đúng/sai mật khẩu, allow/deny, masking và audit theo **mục 5** của [docs/ranger.md](docs/ranger.md). DAG Success cần đi kèm kiểm tra số dòng thực tế và quyền truy cập. Các DAG trong `airflow/dags/test/` bị loại bởi `.airflowignore`, không phải bước setup bắt buộc.
-
-## Giao diện
-
-| Dịch vụ | Địa chỉ |
-|---|---|
-| Odoo | http://localhost:8069 |
-| Simulator / Swagger | http://localhost:8090 / http://localhost:8090/docs |
-| Ranger Admin | http://localhost:6080 |
-| OpenMetadata UI (Catalog, Lineage, Contract, Observability) | http://localhost:8585 |
-| Trino (HTTPS) | https://localhost:8443 |
-| MinIO Console | http://localhost:9001 |
-| [Airflow — user admin, cách lấy mật khẩu](#airflow-login) | http://localhost:8082 |
-| Spark Master | http://localhost:8081 |
-| Spark Worker 1 / 2 | http://localhost:8083 / http://localhost:8084 |
-| Application ingestion, khi đang chạy | http://localhost:4040 |
-| Spark History | http://localhost:18080 |
-
-Trino dùng chứng chỉ tự ký; cấu hình client theo docs/ranger.md. History lưu event log ingestion trong volume `spark-events`, chưa tự xóa log cũ. Thrift chưa publish UI/event log; endpoint dbt là `spark-thrift:10000`.
-
-## Sau khi setup xong — Dừng và mở lại
-
-Dừng platform, nguồn rồi Ranger, giữ image và volume:
-
-```powershell
 .\scripts\setup.ps1 stop
 ```
 
-Lần sau bật Docker Desktop rồi chạy:
+### Các giao diện chính khi hệ thống hoạt động
 
-```powershell
-.\scripts\setup.ps1 start
-.\scripts\setup.ps1 status
-```
-
-`start` bật Ranger và đợi trang đăng nhập, bật nguồn rồi platform. Không pull/build, không chạy lại IAM, policy, chứng chỉ hay trigger DAG. DAG đã bật lịch có thể được Scheduler chạy tiếp khi mở hệ thống.
-
-Muốn cập nhật image/code thì chạy lại bước pull/build cần thiết trước khi start. Không dùng `down -v`, xóa volume hoặc prune image để khởi động lại. `stack.ps1` vẫn dùng được cho thao tác riêng nguồn/platform; `setup.ps1` bổ sung thứ tự và quản lý cả Ranger.
+| Dịch vụ | Địa chỉ | Vai trò |
+|---|---|---|
+| **OpenMetadata UI** | http://localhost:8585 | Data Catalog, Lineage, Data Contract UI, Observability & Agents |
+| **Apache Airflow `3.3.2`** | http://localhost:8082 | Điều phối DAG ETL, SLA `DeadlineAlert` & OpenMetadata Agents |
+| **Apache Ranger** | http://localhost:6080 | Quản lý RBAC, Security Zones & PII Masking |
+| **Trino (HTTPS)** | https://localhost:8443 | Query engine phân tích dữ liệu Iceberg |
+| **MinIO Console** | http://localhost:9001 | Quản lý Object Storage (4 node, EC:2) |
+| **Spark Master / History** | http://localhost:8081 / :18080 | Giám sát cụm Spark & lịch sử job ingestion |
+| **Odoo / Simulator** | http://localhost:8069 / :8090/docs | Nguồn dữ liệu ERP & API tạo batch giả lập |
