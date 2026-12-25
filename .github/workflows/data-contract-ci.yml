@@ -20,7 +20,11 @@ on:
       - "contracts/**"
       - "dbt/**"
       - "scripts/**"
+      - "infrastructure/openmetadata/**"
+      - "compose/**"
       - "tests/**"
+      - ".github/workflows/data-contract-ci.yml"
+  workflow_dispatch:
 
 jobs:
   validate-and-test:
