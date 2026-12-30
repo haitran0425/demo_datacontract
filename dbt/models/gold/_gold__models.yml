@@ -234,7 +234,7 @@ models:
     data_type: int
     description: Degenerate primary key from Odoo sale_order.id.
   - name: order_number
-    data_type: string
+    data_type: int
     description: Human-readable sales order number (e.g. S00144; from Odoo sale_order.name).
   - name: date_key
     data_type: int
