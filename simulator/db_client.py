@@ -84,10 +84,14 @@ def load_bronze_odcs_contract(
         ),
         schemas[0] if schemas else {},
     )
+    bronze_metadata_cols = {"_processing_time", "_ingestion_ts", "_ingestion_run_id"}
     pinned_columns = {
         str(prop["name"]): str(prop["physicalType"])
         for prop in (table_obj.get("properties") or [])
-        if isinstance(prop, dict) and prop.get("name") and prop.get("physicalType")
+        if isinstance(prop, dict)
+        and prop.get("name")
+        and prop.get("physicalType")
+        and str(prop["name"]) not in bronze_metadata_cols
     }
     custom = {
         str(item["property"]): item.get("value")

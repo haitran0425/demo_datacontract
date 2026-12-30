@@ -1,15 +1,23 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-silver-res-partner
 name: silver_res_partner_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Cleansed and deduplicated Odoo partner change-log (unique per id + write_date) in Iceberg Silver.
   usage: Feeds Gold dim_customer SCD Type 2 timeline and governed analyst queries via Trino.
   limitations: Contains customer PII (email, phone) masked dynamically by Apache Ranger for fn_pii_masked roles.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: trino-silver
     type: trino
@@ -18,115 +26,562 @@ servers:
     port: 8443
     catalog: iceberg
     schema: silver
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: res_partner
     physicalName: res_partner
     physicalType: table
-    description: Cleansed partner history table partitioned by hours(write_date). Key columns and PII columns are contracted below.
+    description: Cleansed partner history table partitioned by hours(write_date). Key columns and PII columns are
+      contracted below.
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo partner ID.
+
+      - name: company_id
+        businessName: Company ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_company.id identifying the owning legal entity.
+
+      - name: create_date
+        businessName: Created On
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Timestamp when the source record was originally created in Odoo PostgreSQL (UTC wall-clock).
+
+      - name: name
+        businessName: Name
+        logicalType: string
+        physicalType: string
+        description: Trimmed partner display name.
+
+      - name: parent_id
+        businessName: Parent Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to parent company record in res_partner.id for individual contacts.
+
+      - name: user_id
+        businessName: Assigned Salesperson ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_users.id representing the assigned salesperson or account owner.
+
+      - name: state_id
+        businessName: State / Province ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_country_state.id.
+
+      - name: country_id
+        businessName: Country ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_country.id.
+
+      - name: industry_id
+        businessName: Industry ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_partner_industry.id.
+
+      - name: color
+        businessName: Color Index
+        logicalType: integer
+        physicalType: int
+        description: Pass-through Odoo field 'Color Index' from res_partner.color (int).
+
+      - name: commercial_partner_id
+        businessName: Commercial Entity Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to the top-level commercial billing entity in res_partner.id.
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
+      - name: complete_name
+        businessName: Complete Name
+        logicalType: string
+        physicalType: string
+        description: Trimmed full partner name.
+
+      - name: ref
+        businessName: Reference
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Reference' from res_partner.ref (string).
+
+      - name: lang
+        businessName: Language
+        logicalType: string
+        physicalType: string
+        description: 'Language (Odoo res_partner.lang): All the emails and documents sent to this contact will be translated
+          in this language.'
+
+      - name: tz
+        businessName: Timezone
+        logicalType: string
+        physicalType: string
+        description: 'Timezone (Odoo res_partner.tz): When printing documents and exporting/importing data, time values
+          are computed according to this timezone. If the timezone is not set, UTC (Coordinated Universal Time) is used.
+          Anywhere else, time values are computed.'
+
+      - name: vat
+        businessName: Tax ID
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: 'Tax ID (Odoo res_partner.vat): You can use ''/'' to indicate that the customer has no Tax ID.'
+
+      - name: company_registry
+        businessName: Company ID
+        logicalType: string
+        physicalType: string
+        description: 'Company ID (Odoo res_partner.company_registry): The registry number of the company. Use it if it
+          is different from the Tax ID. It must be unique across all partners of a same country.'
+
+      - name: website
+        businessName: Website Link
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Website Link' from res_partner.website (string).
+
+      - name: function
+        businessName: Job Position
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Job Position' from res_partner.function (string).
+
+      - name: type
+        businessName: Address Type
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Address Type' from res_partner.type (string).
+
+      - name: street
+        businessName: Street
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: Pass-through Odoo field 'Street' from res_partner.street (string).
+
+      - name: street2
+        businessName: Street2
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: Pass-through Odoo field 'Street2' from res_partner.street2 (string).
+
+      - name: zip
+        businessName: Zip
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Zip' from res_partner.zip (string).
+
+      - name: city
+        businessName: City
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'City' from res_partner.city (string).
+
+      - name: email
+        businessName: Email
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags:
+          - PII_Hash
+        description: Customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
+
+      - name: phone
+        businessName: Phone
+        logicalType: string
+        physicalType: string
+        classification: restricted
+        tags:
+          - PII_ShowLast4
+        description: Customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
+
+      - name: commercial_company_name
+        businessName: Company Name Entity
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Company Name Entity' from res_partner.commercial_company_name (string).
+
+      - name: company_name
+        businessName: Company Name
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Company Name' from res_partner.company_name (string).
+
+      - name: properties
+        businessName: Properties
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Properties' from res_partner.properties (string).
+
+      - name: barcode
+        businessName: Barcode
+        logicalType: string
+        physicalType: string
+        description: 'Barcode (Odoo res_partner.barcode): Use a barcode to identify this contact.'
+
+      - name: comment
+        businessName: Notes
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Notes' from res_partner.comment (string).
+
+      - name: partner_latitude
+        businessName: Geo Latitude
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Pass-through Odoo field 'Geo Latitude' from res_partner.partner_latitude (decimal(38,18)).
+
+      - name: partner_longitude
+        businessName: Geo Longitude
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Pass-through Odoo field 'Geo Longitude' from res_partner.partner_longitude (decimal(38,18)).
+
+      - name: active
+        businessName: Active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active partner flag.
+
+      - name: employee
+        businessName: Employee
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Employee (Odoo res_partner.employee): Check this box if this contact is an Employee.'
+
+      - name: is_company
+        businessName: Is a Company
+        logicalType: boolean
+        physicalType: boolean
+        description: Company indicator flag.
+
+      - name: partner_share
+        businessName: Share Partner
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Share Partner (Odoo res_partner.partner_share): Either customer (not a user), either shared user.
+          Indicated the current partner is a customer without access or with a limited access created for sharing data.'
+
       - name: write_date
+        businessName: Last Updated on
         logicalType: timestamp
         physicalType: timestamp_ntz
         primaryKey: true
         primaryKeyPosition: 2
         required: true
         description: Source partner version timestamp.
-      - name: name
-        logicalType: string
-        physicalType: string
-        description: Trimmed partner display name.
-      - name: complete_name
-        logicalType: string
-        physicalType: string
-        description: Trimmed full partner name.
-      - name: email
-        logicalType: string
-        physicalType: string
-        classification: restricted
-        tags: ["PII_Hash"]
-        description: Customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
+
+      - name: message_bounce
+        businessName: Bounce
+        logicalType: integer
+        physicalType: int
+        description: 'Bounce (Odoo res_partner.message_bounce): Counter of the number of bounced emails for this contact.'
+
       - name: email_normalized
+        businessName: Normalized Email
         logicalType: string
         physicalType: string
         classification: restricted
-        tags: ["PII_Hash"]
+        tags:
+          - PII_Hash
         description: Normalized customer email address (masked with MASK_HASH via Apache Ranger for fn_pii_masked).
-      - name: phone
+
+      - name: signup_type
+        businessName: Signup Token Type
         logicalType: string
         physicalType: string
-        classification: restricted
-        tags: ["PII_ShowLast4"]
-        description: Customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
+        description: Pass-through Odoo field 'Signup Token Type' from res_partner.signup_type (string).
+
       - name: phone_sanitized
+        businessName: Sanitized Number
         logicalType: string
         physicalType: string
         classification: restricted
-        tags: ["PII_ShowLast4"]
+        tags:
+          - PII_ShowLast4
         description: Sanitized customer phone number (masked with MASK_SHOW_LAST_4 via Apache Ranger for fn_pii_masked).
-      - name: active
-        logicalType: boolean
-        physicalType: boolean
-        description: Active partner flag.
-      - name: is_company
-        logicalType: boolean
-        physicalType: boolean
-        description: Company indicator flag.
+
+      - name: specific_property_product_pricelist
+        businessName: Specific Property Product Pricelist
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Specific Property Product Pricelist' from res_partner.specific_property_product_pricelist
+          (string).
+
+      - name: invoice_template_pdf_report_id
+        businessName: Invoice PDF Template ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo ir_act_report_xml.id for custom partner invoice PDF layout.
+
+      - name: supplier_rank
+        businessName: Supplier Rank
+        logicalType: integer
+        physicalType: int
+        description: Counter indicating vendor activity weight in Odoo (> 0 means active supplier).
+
+      - name: customer_rank
+        businessName: Customer Rank
+        logicalType: integer
+        physicalType: int
+        description: Counter indicating customer sales activity weight in Odoo (> 0 means active customer).
+
+      - name: autopost_bills
+        businessName: Auto-post bills
+        logicalType: string
+        physicalType: string
+        description: 'Auto-post bills (Odoo res_partner.autopost_bills): Automatically post bills for this trusted partner.'
+
+      - name: credit_limit
+        businessName: Credit Limit
+        logicalType: string
+        physicalType: string
+        description: 'Credit Limit (Odoo res_partner.credit_limit): Credit limit specific to this partner.'
+
+      - name: property_account_payable_id
+        businessName: Account Payable
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Account Payable' from res_partner.property_account_payable_id (string).
+
+      - name: property_account_receivable_id
+        businessName: Account Receivable
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Account Receivable' from res_partner.property_account_receivable_id (string).
+
+      - name: property_account_position_id
+        businessName: Fiscal Position
+        logicalType: string
+        physicalType: string
+        description: 'Fiscal Position (Odoo res_partner.property_account_position_id): The fiscal position determines
+          the taxes/accounts used for this contact.'
+
+      - name: property_payment_term_id
+        businessName: Customer Payment Terms
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Customer Payment Terms' from res_partner.property_payment_term_id (string).
+
+      - name: property_supplier_payment_term_id
+        businessName: Vendor Payment Terms
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Vendor Payment Terms' from res_partner.property_supplier_payment_term_id
+          (string).
+
+      - name: trust
+        businessName: Degree of trust you have in this debtor
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Degree of trust you have in this debtor' from res_partner.trust (string).
+
+      - name: ignore_abnormal_invoice_date
+        businessName: Ignore Abnormal Invoice Date
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Ignore Abnormal Invoice Date' from res_partner.ignore_abnormal_invoice_date
+          (string).
+
+      - name: ignore_abnormal_invoice_amount
+        businessName: Ignore Abnormal Invoice Amount
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Ignore Abnormal Invoice Amount' from res_partner.ignore_abnormal_invoice_amount
+          (string).
+
+      - name: invoice_sending_method
+        businessName: Invoice sending
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Invoice sending' from res_partner.invoice_sending_method (string).
+
+      - name: invoice_edi_format_store
+        businessName: Invoice Edi Format Store
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Invoice Edi Format Store' from res_partner.invoice_edi_format_store (string).
+
+      - name: property_outbound_payment_method_line_id
+        businessName: Property Outbound Payment Method Line
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Property Outbound Payment Method Line' from res_partner.property_outbound_payment_method_line_id
+          (string).
+
+      - name: property_inbound_payment_method_line_id
+        businessName: Property Inbound Payment Method Line
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Property Inbound Payment Method Line' from res_partner.property_inbound_payment_method_line_id
+          (string).
+
+      - name: global_location_number
+        businessName: GLN
+        logicalType: string
+        physicalType: string
+        description: 'GLN (Odoo res_partner.global_location_number): Global Location Number.'
+
+      - name: peppol_endpoint
+        businessName: Peppol Endpoint
+        logicalType: string
+        physicalType: string
+        description: 'Peppol Endpoint (Odoo res_partner.peppol_endpoint): Unique identifier used by the BIS Billing 3.0
+          and its derivatives, also known as ''Endpoint ID''.'
+
+      - name: peppol_eas
+        businessName: Peppol e-address (EAS)
+        logicalType: string
+        physicalType: string
+        description: 'Peppol e-address (EAS) (Odoo res_partner.peppol_eas): Code used to identify the Endpoint for BIS
+          Billing 3.0 and its derivatives. List available at https://docs.peppol.eu/poacc/billing/3.0/codelist/eas/.'
+
+      - name: sale_warn_msg
+        businessName: Message for Sales Order
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Message for Sales Order' from res_partner.sale_warn_msg (string).
+
       - name: _processing_time
+        businessName: Batch Processing Time
         logicalType: timestamp
         physicalType: timestamp
         required: true
         description: Logical hourly batch timestamp.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+      - name: _silver_processed_at
+        businessName: Silver Processed At
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when the dbt Silver model processed and staged this record.
+
+      - name: _silver_model_name
+        businessName: Silver Model Name
+        logicalType: string
+        physicalType: string
+        description: Name of the dbt Silver model that materialized this record.
+
       - name: _record_hash
+        businessName: Record Hash
         logicalType: string
         physicalType: string
         required: true
         description: SHA-256 hash of (id, write_date).
+
+    # --- 3.2 Data Quality Rules (Inline Trino SQL - Post-Publish Warning Monitoring) ---
     quality:
-      - type: custom
-        engine: dbt
+      - name: assert_res_partner_email_completeness
+        type: sql
         severity: warning
-        implementation: assert_res_partner_email_completeness
-        description: ">=90% of res_partner rows have a non-null email containing '@'."
-      - type: custom
-        engine: dbt
+        mustBe: 0
+        description: '>=90% of res_partner rows have a non-null email containing ''@''.'
+        query: |
+          WITH stats AS (
+              SELECT count(*) AS total_rows,
+                     count_if(email IS NOT NULL AND strpos(email, '@') > 1) AS valid_rows
+              FROM iceberg.silver.res_partner
+              WHERE _processing_time = (SELECT processing_time FROM iceberg.wap_silver.current_batch)
+          )
+          SELECT * FROM stats
+          WHERE total_rows > 0 AND CAST(valid_rows AS double) / total_rows < 0.90
+
+      - name: assert_res_partner_phone_format
+        type: sql
         severity: warning
-        implementation: assert_res_partner_phone_format
+        mustBe: 0
         description: Non-null phone numbers match valid phone formatting characters.
+        query: |
+          SELECT id, write_date, phone
+          FROM iceberg.silver.res_partner
+          WHERE phone IS NOT NULL
+            AND trim(phone) <> ''
+            AND NOT regexp_like(trim(phone), '^[0-9 +().-]+$')
+            AND _processing_time = (SELECT processing_time FROM iceberg.wap_silver.current_batch)
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: res_partner.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Silver dbt models, WAP execution, and PII governance bindings.
+
 roles:
   - role: fn_silver_read
     access: read
     description: Read access to iceberg.silver tables via Trino.
+
   - role: fn_pii_masked
     access: read
     description: Subject to Ranger tag-based masking on PII_Hash and PII_ShowLast4 columns.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: dbt_contract_enforced
     value: false
+
   - property: dbt_on_schema_change
     value: append_new_columns

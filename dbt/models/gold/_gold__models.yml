@@ -1,7 +1,7 @@
 # AUTO-GENERATED FROM contracts/gold/*.odcs.yaml BY scripts/sync_contracts.py
 # Edit the ODCS v3.2.0 contracts in contracts/gold/ and re-run:
 #   python scripts/sync_contracts.py --sync-dbt
-# SCD2 integrity, catalog quality, and fact validity tests live in dbt/tests/gold/.
+# No dbt tests here: every data quality rule executes in OpenMetadata (openmetadata/test_catalog.py).
 
 version: 2
 models:
@@ -14,15 +14,9 @@ models:
   - name: date_key
     data_type: int
     description: Calendar surrogate key (yyyyMMdd; -1 for unknown).
-    tests:
-    - not_null
-    - unique
   - name: full_date
     data_type: date
     description: Calendar date ('1900-01-01' for unknown row date_key = -1).
-    tests:
-    - not_null
-    - unique
   - name: year
     data_type: int
     description: Calendar year (1900 for unknown row).
@@ -63,14 +57,9 @@ models:
   - name: customer_key
     data_type: string
     description: Deterministic MD5 surrogate key of (customer_id, write_date); '-1' for the unknown customer row.
-    tests:
-    - not_null
-    - unique
   - name: customer_id
     data_type: int
     description: Natural business key from Odoo res_partner.id (-1 for unknown).
-    tests:
-    - not_null
   - name: customer_name
     data_type: string
     description: Customer display name (coalesce of name and complete_name).
@@ -119,18 +108,12 @@ models:
   - name: valid_from
     data_type: timestamp
     description: Start of SCD2 validity interval.
-    tests:
-    - not_null
   - name: valid_to
     data_type: timestamp
     description: End of SCD2 validity interval ('9999-12-31 23:59:59' for current version).
-    tests:
-    - not_null
   - name: is_current
     data_type: boolean
     description: True for the latest active SCD2 version of each customer_id.
-    tests:
-    - not_null
   - name: write_date
     data_type: timestamp_ntz
     description: Source Odoo version timestamp; unchanged when Gold closes valid_to.
@@ -167,14 +150,9 @@ models:
     data_type: string
     description: Deterministic MD5 surrogate key of (product_id, variant write_date, template write_date); '-1' for the unknown
       product row.
-    tests:
-    - not_null
-    - unique
   - name: product_id
     data_type: int
     description: Natural business key from Odoo product_product.id (-1 for unknown).
-    tests:
-    - not_null
   - name: product_template_id
     data_type: int
     description: Parent product template ID (from Odoo product_product.product_tmpl_id).
@@ -216,18 +194,12 @@ models:
   - name: valid_from
     data_type: timestamp
     description: Start of SCD2 validity interval.
-    tests:
-    - not_null
   - name: valid_to
     data_type: timestamp
     description: End of SCD2 validity interval ('9999-12-31 23:59:59' for current version).
-    tests:
-    - not_null
   - name: is_current
     data_type: boolean
     description: True for the latest active SCD2 version of each product_id.
-    tests:
-    - not_null
   - name: write_date
     data_type: timestamp_ntz
     description: Source product_product version timestamp; unchanged when Gold closes valid_to.
@@ -261,30 +233,15 @@ models:
   - name: order_id
     data_type: int
     description: Degenerate primary key from Odoo sale_order.id.
-    tests:
-    - not_null
-    - unique
   - name: order_number
     data_type: string
     description: Human-readable sales order number (e.g. S00144; from Odoo sale_order.name).
   - name: date_key
     data_type: int
     description: FK to dim_date.date_key (-1 when unknown).
-    tests:
-    - not_null
-    - relationships:
-        arguments:
-          to: ref('dim_date')
-          field: date_key
   - name: customer_key
     data_type: string
     description: Surrogate FK to dim_customer.customer_key resolved as-of date_order ('-1' when unknown).
-    tests:
-    - not_null
-    - relationships:
-        arguments:
-          to: ref('dim_customer')
-          field: customer_key
   - name: customer_id
     data_type: int
     description: Natural customer ID from Odoo sale_order.partner_id.
@@ -321,8 +278,6 @@ models:
   - name: write_date
     data_type: timestamp_ntz
     description: Source sale_order write_date of the current fact version; recovered for affected legacy rows.
-    tests:
-    - not_null
   - name: source_ingestion_run_id
     data_type: string
     description: Airflow run identifier of the winning source event.
@@ -347,48 +302,21 @@ models:
   - name: order_line_id
     data_type: int
     description: Degenerate primary key from Odoo sale_order_line.id.
-    tests:
-    - not_null
-    - unique
   - name: order_id
     data_type: int
     description: Degenerate FK to fact_sales.order_id.
-    tests:
-    - not_null
-    - relationships:
-        arguments:
-          to: ref('fact_sales')
-          field: order_id
   - name: order_number
     data_type: string
     description: Human-readable sales order number from parent sale_order.
   - name: date_key
     data_type: int
     description: FK to dim_date.date_key (-1 when unknown).
-    tests:
-    - not_null
-    - relationships:
-        arguments:
-          to: ref('dim_date')
-          field: date_key
   - name: customer_key
     data_type: string
     description: Conformed surrogate FK to dim_customer.customer_key resolved as-of order date_order ('-1' when unknown).
-    tests:
-    - not_null
-    - relationships:
-        arguments:
-          to: ref('dim_customer')
-          field: customer_key
   - name: product_key
     data_type: string
     description: Surrogate FK to dim_product.product_key resolved as-of order date_order ('-1' when unknown).
-    tests:
-    - not_null
-    - relationships:
-        arguments:
-          to: ref('dim_product')
-          field: product_key
   - name: customer_id
     data_type: int
     description: Natural customer ID from parent sale_order.partner_id.
@@ -434,8 +362,6 @@ models:
   - name: write_date
     data_type: timestamp_ntz
     description: Source sale_order_line write_date of the current fact version; recovered for affected legacy rows.
-    tests:
-    - not_null
   - name: source_ingestion_run_id
     data_type: string
     description: Airflow run identifier of the winning source event.

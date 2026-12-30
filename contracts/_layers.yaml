@@ -1,0 +1,186 @@
+# Declarative Lakehouse layer (Database Schema) descriptions and OpenMetadata 2.x
+# Schema-level Governance Contracts.
+#
+# Why a separate file from *.odcs.yaml:
+#   - Pure ODCS v3.2 (*.odcs.yaml) defines table-level contracts (columns, PII, SQL quality,
+#     table SLA) and is validated by datacontract-cli in CI.
+#   - OpenMetadata 2.1.x Database Schema Contracts add layer-wide governance baselines
+#     (termsOfUse, security expectations, default SLA, and metadata Semantics Rules) that
+#     automatically inherit down to all tables in each schema.
+#
+# Synced idempotently by:
+#   python scripts/sync_odcs_to_openmetadata.py
+
+catalog: iceberg
+layers:
+  bronze:
+    domain: sales
+    description: >-
+      Raw hourly ingestion layer landed from Odoo PostgreSQL (`odoo_db.public.*`) via Apache Spark
+      into Iceberg JDBC Catalog (`hours(_processing_time)` partitioning). Enforces Bronze ODCS
+      schema contracts (`columns: evolve`, `data_type: freeze`) and routes schema violations to
+      `iceberg.quarantine`. Internal to Data Engineering and Silver pipelines; direct BI/Analyst
+      queries are blocked by the Apache Ranger `Bronze` Security Zone.
+    contract:
+      name: bronze_layer_contract
+      displayName: Bronze Layer Governance Contract
+      entityStatus: Approved
+      description: >-
+        Layer-wide governance baseline inherited by all raw Iceberg Bronze tables in
+        `lakehouse_trino.iceberg.bronze`.
+      termsOfUse: |
+        - **Intended Use**: Internal landing zone for hourly Spark ingestion and downstream Silver dbt models.
+        - **Prohibited Use**: Direct BI dashboards and ad-hoc Analyst reporting are prohibited (enforced by Apache Ranger `Bronze` Security Zone and OpenMetadata RBAC).
+        - **Schema Evolution**: New nullable source columns may evolve automatically; breaking type changes or missing pinned columns are quarantined in `iceberg.quarantine`.
+      security:
+        dataClassification: Restricted
+        policies:
+          - accessPolicy: Ranger Bronze Security Zone
+            identities:
+              - job_data_engineer
+              - job_openmetadata
+      sla:
+        refreshFrequency:
+          interval: 1
+          unit: hour
+        maxLatency:
+          value: 2
+          unit: hour
+        timezone: "GMT+07:00 (Asia/Bangkok)"
+      semantics:
+        - name: Bronze Table Must Have Description
+          description: Every table in the Bronze layer must document its source table and ingestion purpose.
+          rule: '{"!!":{"var":"description"}}'
+          enabled: true
+        - name: Bronze Table Must Carry Bronze Certification
+          description: Every table in the Bronze layer must be certified as Certification.Bronze.
+          rule: '{"==":[{"var":"certification.tagLabel.tagFQN"},"Certification.Bronze"]}'
+          enabled: true
+        - name: Bronze Table Must Belong To A Domain
+          description: Every table in the Bronze layer must be assigned to at least one business domain.
+          rule: '{">=":[{"length":{"var":"domains"}},1]}'
+          enabled: true
+
+  silver:
+    domain: sales
+    description: >-
+      Cleansed, normalized, and deduplicated Iceberg Silver layer keyed by `(id, write_date)` and
+      built via dbt-spark over Spark Thrift inside isolated Iceberg Write-Audit-Publish (`audit_*`)
+      branches. Promoted to `main` only after passing OpenMetadata WAP Data Quality gates
+      (`audit_om`) over `iceberg.wap_silver`.
+    contract:
+      name: silver_layer_contract
+      displayName: Silver Layer Governance Contract
+      entityStatus: Approved
+      description: >-
+        Layer-wide governance baseline inherited by all cleansed Iceberg Silver tables in
+        `lakehouse_trino.iceberg.silver`.
+      termsOfUse: |
+        - **Intended Use**: Cleansed operational history feeding Gold dimensional models and governed exploratory analytics.
+        - **Write-Audit-Publish Guarantee**: All batch mutations run on isolated Iceberg `audit_*` branches and are fast-forwarded to `main` only after passing blocking OpenMetadata DQ tests (`audit_om`).
+        - **PII Protection**: Sensitive customer PII columns (`email`, `phone`, `mobile`, `vat`) are masked (`PII_Hash` / `PII_ShowLast4`) for `job_data_analyst` via Apache Ranger Tag Policies.
+      security:
+        dataClassification: Confidential
+        policies:
+          - accessPolicy: Ranger Silver Security Zone (PII Masked for Analyst)
+            identities:
+              - job_data_engineer
+              - job_bi_lead
+              - job_data_analyst
+              - job_airflow
+              - job_openmetadata
+      sla:
+        refreshFrequency:
+          interval: 1
+          unit: hour
+        maxLatency:
+          value: 2
+          unit: hour
+        timezone: "GMT+07:00 (Asia/Bangkok)"
+      semantics:
+        - name: Silver Table Must Have Description
+          description: Every table in the Silver layer must document its cleansing and deduplication logic.
+          rule: '{"!!":{"var":"description"}}'
+          enabled: true
+        - name: Silver Table Must Carry Silver Certification
+          description: Every table in the Silver layer must be certified as Certification.Silver.
+          rule: '{"==":[{"var":"certification.tagLabel.tagFQN"},"Certification.Silver"]}'
+          enabled: true
+        - name: Silver Table Must Belong To A Domain
+          description: Every table in the Silver layer must be assigned to at least one business domain.
+          rule: '{">=":[{"length":{"var":"domains"}},1]}'
+          enabled: true
+
+  gold:
+    domain: sales
+    description: >-
+      Curated star-schema analytics layer containing SCD Type 2 dimensions (`dim_customer`,
+      `dim_product`), calendar dimension (`dim_date`), and accumulating snapshot facts
+      (`fact_sales`, `fact_product_sales`). Governed by the Apache Ranger `Gold` Security Zone
+      (administered by `job_bi_lead`) and promoted to `main` only after 100% blocking ODCS
+      quality rules pass in OpenMetadata (`audit_om`).
+    contract:
+      name: gold_layer_contract
+      displayName: Gold Layer Governance Contract
+      entityStatus: Approved
+      description: >-
+        Layer-wide governance baseline inherited by all certified BI/Analytics tables in
+        `lakehouse_trino.iceberg.gold`.
+      termsOfUse: |
+        - **Intended Use**: Official star-schema reporting layer for BI dashboards, executive metrics, and downstream analytics.
+        - **Quality Gate**: Published to `main` strictly via Iceberg WAP fast-forward after passing 100% blocking ODCS SQL quality checks in OpenMetadata `TestSuiteWorkflow`.
+        - **Access & Privacy**: Governed by Ranger `Gold` Security Zone; `job_data_analyst` queries receive automatic PII masking and confirmed-order row-level filtering.
+      security:
+        dataClassification: Confidential
+        policies:
+          - accessPolicy: Ranger Gold Security Zone (PII Masked + Row Filter for Analyst)
+            identities:
+              - job_bi_lead
+              - job_data_analyst
+              - job_data_engineer
+              - job_airflow
+              - job_openmetadata
+      sla:
+        refreshFrequency:
+          interval: 1
+          unit: hour
+        maxLatency:
+          value: 2
+          unit: hour
+        timezone: "GMT+07:00 (Asia/Bangkok)"
+      semantics:
+        - name: Gold Table Must Have Description
+          description: Every certified Gold table must document its grain, business purpose, and SLA.
+          rule: '{"!!":{"var":"description"}}'
+          enabled: true
+        - name: Gold Table Must Carry Gold Certification
+          description: Every table in the Gold layer must be certified as Certification.Gold.
+          rule: '{"==":[{"var":"certification.tagLabel.tagFQN"},"Certification.Gold"]}'
+          enabled: true
+        - name: Gold Table Must Belong To A Domain
+          description: Every table in the Gold layer must be assigned to at least one business domain.
+          rule: '{">=":[{"length":{"var":"domains"}},1]}'
+          enabled: true
+
+  quarantine:
+    domain: sales
+    description: >-
+      Dead-letter quarantine schema storing Bronze rows or batches rejected by ODCS schema-contract
+      enforcement (`spark/jobs/common/schema_contract.py`). Accessible only to `job_data_engineer`
+      and `job_openmetadata` under the Apache Ranger `Bronze` Security Zone.
+
+  wap_silver:
+    domain: sales
+    description: >-
+      Isolated Write-Audit-Publish (WAP) view schema exposing unmerged Iceberg `audit_*` branches
+      of `iceberg.silver.*` to Trino so OpenMetadata `TestSuiteWorkflow` (`audit_om`) can audit
+      candidate data before publishing to `main`. Restricted to `job_airflow`, `job_openmetadata`,
+      and `job_data_engineer` under the Ranger `WAP` Security Zone.
+
+  wap_gold:
+    domain: sales
+    description: >-
+      Isolated Write-Audit-Publish (WAP) view schema exposing unmerged Iceberg `audit_*` branches
+      of `iceberg.gold.*` to Trino so OpenMetadata `TestSuiteWorkflow` (`audit_om`) can audit
+      candidate data before publishing to `main`. Restricted to `job_airflow`, `job_openmetadata`,
+      and `job_data_engineer` under the Ranger `WAP` Security Zone.

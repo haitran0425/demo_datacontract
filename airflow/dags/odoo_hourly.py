@@ -8,7 +8,7 @@ from task_groups.dbt_wap import dbt_wap_group
 from utils.alerts import build_freshness_deadline_alert
 from utils.common import DEFAULT_ARGS, LOCAL_TZ, build_bronze_params
 from utils.contracts import load_contract_sla
-from utils.openmetadata import create_sync_openmetadata_task
+from utils.wap_guard import WAP_TABLES, check_pending_branch
 
 GOLD_SLA = load_contract_sla(layer="gold", table_name="fact_sales")
 
@@ -26,7 +26,7 @@ with DAG(
         slo_name=GOLD_SLA.slo_name,
         severity="CRITICAL",
     ),
-    tags=["odoo", "bronze", "silver", "wap"],
+    tags=["odoo", "bronze", "silver", "gold", "wap", "openmetadata"],
 ):
     bronze_group = bronze_ingestion_group()
     silver_group = dbt_wap_group(
@@ -34,7 +34,7 @@ with DAG(
         group_id="silver_odoo_wap",
         select=["path:models/silver"],
         exclude=["tag:test"],
-        tables=[cfg.table_name for cfg in ODOO_BRONZE_TABLES],
+        tables=WAP_TABLES["silver"],
         dbt_vars={
             "silver_processing_time": (
                 "{{ (dag_run.data_interval_start or dag_run.logical_date or dag_run.run_after).isoformat() }}"
@@ -50,18 +50,7 @@ with DAG(
                 "{{ (dag_run.data_interval_start or dag_run.logical_date or dag_run.run_after).isoformat() }}"
             ),
         },
-        tables=[
-            "dim_date",
-            "dim_customer",
-            "dim_product",
-            "fact_sales",
-            "fact_product_sales",
-        ],
+        tables=WAP_TABLES["gold"],
     )
 
-    sync_openmetadata = create_sync_openmetadata_task(
-        layers=("silver", "gold"),
-        run_profiler=True,
-    )
-
-    bronze_group >> silver_group >> gold_group >> sync_openmetadata
+    check_pending_branch() >> bronze_group >> silver_group >> gold_group

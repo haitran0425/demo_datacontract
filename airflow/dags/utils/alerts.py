@@ -10,7 +10,7 @@ from airflow.sdk.definitions.callback import SyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 
 SPARK_JOBS_DIR = "/opt/lakehouse/jobs"
-AUDIT_WAP_TARGET_ROOT = Path("/tmp/dbt/audit_wap")
+OM_GATE_REPORT_ROOT = Path("/tmp/om_gate")
 
 
 def _load_discord_sender():
@@ -48,79 +48,59 @@ def send_airflow_discord_alert(
     )
 
 
-def _extract_test_name(unique_id: str) -> str:
-    """Turn 'test.lakehouse.assert_foo.abc123' into a readable test label."""
-    parts = unique_id.split(".")
-    if len(parts) >= 3:
-        return parts[2]
-    return unique_id
-
-
-def _find_run_results_path(
+def _find_om_gate_report_path(
     dag_id: str,
     task_id: str,
     run_id: str,
     try_number: int | None,
 ) -> Path | None:
-    """Locate the dbt run_results.json written by audit_wap for this task attempt."""
+    """Locate the verdict.json written by om_gate.py for this audit_om attempt."""
     candidates: list[int] = []
     if try_number is not None:
         candidates.append(try_number)
         if try_number > 1:
             candidates.append(try_number - 1)
     for attempt in candidates:
-        path = AUDIT_WAP_TARGET_ROOT / dag_id / task_id / run_id / str(attempt) / "run_results.json"
+        path = OM_GATE_REPORT_ROOT / dag_id / task_id / run_id / str(attempt) / "verdict.json"
         if path.exists():
             return path
     return None
 
 
-def load_dbt_test_summary(
+def load_om_gate_summary(
     dag_id: str,
     task_id: str,
     run_id: str,
     try_number: int | None,
 ) -> dict[str, Any]:
-    """Parse dbt's default run_results.json into warnings, failures, and pass counts."""
+    """Read the verdict JSON written by om_gate.py when available."""
     summary: dict[str, Any] = {
-        "results_path": None,
-        "passed": 0,
-        "warnings": [],
-        "failures": [],
+        "report_path": None,
+        "passed_count": 0,
+        "blocked": [],
+        "inconclusive": [],
+        "warned": [],
     }
-    results_path = _find_run_results_path(dag_id, task_id, run_id, try_number)
-    if results_path is None:
+    report_path = _find_om_gate_report_path(dag_id, task_id, run_id, try_number)
+    if report_path is None:
         return summary
 
-    summary["results_path"] = str(results_path)
+    summary["report_path"] = str(report_path)
     try:
-        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        payload = json.loads(report_path.read_text(encoding="utf-8"))
     except Exception as exc:
-        print(f"[alerts] Failed to read {results_path}: {exc}")
+        print(f"[alerts] Failed to read {report_path}: {exc}")
         return summary
 
-    for item in payload.get("results", []):
-        status = str(item.get("status", "")).lower()
-        name = _extract_test_name(str(item.get("unique_id", "unknown")))
-        failures = item.get("failures")
-        message = item.get("message")
-        entry = {"name": name, "status": status, "failures": failures, "message": message}
-        if status == "pass":
-            summary["passed"] += 1
-        elif status == "warn":
-            summary["warnings"].append(entry)
-        elif status in ("fail", "error"):
-            summary["failures"].append(entry)
-
+    summary["passed_count"] = int(payload.get("passed_count") or 0)
+    summary["blocked"] = list(payload.get("blocked") or [])
+    summary["inconclusive"] = list(payload.get("inconclusive") or [])
+    summary["warned"] = list(payload.get("warned") or [])
     return summary
 
 
-def _format_test_bullets(entries: list[dict[str, Any]], max_items: int = 10) -> str:
-    lines: list[str] = []
-    for entry in entries[:max_items]:
-        count = entry.get("failures")
-        detail = f"{count} row(s)" if count is not None else (entry.get("message") or entry["status"])
-        lines.append(f"• `{entry['name']}` ({detail})")
+def _format_bullets(entries: list[str], max_items: int = 8) -> str:
+    lines = [f"• {entry[:160]}" for entry in entries[:max_items]]
     remaining = len(entries) - max_items
     if remaining > 0:
         lines.append(f"• ...and {remaining} more")
@@ -139,13 +119,13 @@ def _extract_context_meta(context: dict) -> tuple[str, str, str, int | None]:
 
 
 def build_wap_audit_failure_callback(layer: str) -> Callable[[dict], None]:
-    """Return an Airflow on_failure_callback that alerts Discord on WAP audit failures."""
+    """Return an Airflow on_failure_callback alerting Discord when OpenMetadata blocks WAP publish."""
 
     def _on_wap_audit_failure(context: dict) -> None:
         dag_id, task_id, run_id, try_number = _extract_context_meta(context)
         exception = context.get("exception")
         audit_branch = format_wap_branch_name(run_id)
-        summary = load_dbt_test_summary(dag_id, task_id, run_id, try_number)
+        summary = load_om_gate_summary(dag_id, task_id, run_id, try_number)
 
         fields = {
             "DAG": f"`{dag_id}`",
@@ -155,22 +135,25 @@ def build_wap_audit_failure_callback(layer: str) -> Callable[[dict], None]:
             "Audit Branch": f"`{audit_branch}`",
             "Impact": "`publish_wap` blocked — Iceberg `main` branch is untouched.",
         }
-        if summary["failures"]:
-            fields["Failed Tests"] = _format_test_bullets(summary["failures"])
-        if summary["warnings"]:
-            fields["Warned Tests"] = _format_test_bullets(summary["warnings"])
-        if not summary["failures"]:
-            fields["Error"] = str(exception) if exception else "dbt test failed."
+        if summary["blocked"]:
+            fields["Blocked Tests (OpenMetadata)"] = _format_bullets(summary["blocked"])
+        if summary["inconclusive"]:
+            fields["Inconclusive Checks"] = _format_bullets(summary["inconclusive"])
+        if summary["warned"]:
+            fields["Warned Tests"] = _format_bullets(summary["warned"])
+        if not (summary["blocked"] or summary["inconclusive"]):
+            fields["Error"] = str(exception) if exception else "OpenMetadata WAP gate failed."
 
         send_airflow_discord_alert(
             title=f"WAP audit failed ({layer})",
             description=(
-                "Data quality tests failed on the isolated Iceberg audit branch. "
-                "Inspect the branch in Trino with `FOR VERSION AS OF` before retrying."
+                "OpenMetadata DQ gate blocked publish on the isolated Iceberg audit branch. "
+                f"Inspect `iceberg.wap_{layer}.*` or OpenMetadata UI, then fix & Clear `audit_om` "
+                "or run DAG `wap_discard_branch`."
             ),
             severity="CRITICAL",
             fields=fields,
-            source="airflow-dbt-wap",
+            source="airflow-om-gate",
         )
 
     return _on_wap_audit_failure
@@ -186,7 +169,7 @@ def _format_interval_label(interval: timedelta) -> str:
 def on_freshness_deadline_missed(
     context: dict,
     slo_name: str = "75m freshness SLO",
-    budget: str = "15m",
+    budget: str = "30m",
     severity: str = "CRITICAL",
 ) -> None:
     """Airflow 3 DeadlineAlert SyncCallback that sends a Discord alert when a DAG misses its freshness SLO."""
@@ -229,7 +212,7 @@ def on_freshness_deadline_missed(
 
 
 def build_freshness_deadline_alert(
-    interval: timedelta = timedelta(minutes=15),
+    interval: timedelta = timedelta(minutes=30),
     slo_name: str = "75m freshness SLO (60m hourly + 5m source + 10m pipeline)",
     severity: str = "CRITICAL",
     reference: Any | None = None,

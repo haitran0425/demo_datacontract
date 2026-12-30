@@ -1,23 +1,32 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-bronze-sale-order-line
 name: bronze_sale_order_line_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Raw Odoo sales order lines ingested hourly from PostgreSQL into Iceberg Bronze.
   usage: Upstream source for iceberg.silver.sale_order_line and Bronze schema-drift enforcement.
   limitations: Includes section/note display lines alongside product lines; filtered downstream.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: odoo-postgres
     type: postgres
     environment: production
     host: db
     port: 5432
-    database: "${ODOO_DATABASE:-odoo_db}"
+    database: ${ODOO_DATABASE:-odoo_db}
     schema: public
+
   - server: trino-bronze
     type: trino
     environment: production
@@ -25,107 +34,367 @@ servers:
     port: 8443
     catalog: iceberg
     schema: bronze
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: sale_order_line
     physicalName: sale_order_line
     physicalType: table
-    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    description: Complete Bronze table schema for sale_order_line (all Odoo source columns and Lakehouse ingestion
+      metadata); new upstream columns evolve automatically while types and removals remain frozen.
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo primary key for sale.order.line.
+
       - name: order_id
+        businessName: Order Reference
         logicalType: integer
         physicalType: int
         required: true
         description: Foreign key to sale_order.id.
-      - name: product_id
+
+      - name: sequence
+        businessName: Sequence
         logicalType: integer
         physicalType: int
-        description: Foreign key to product_product.id (nullable on section/note lines).
-      - name: order_partner_id
-        logicalType: integer
-        physicalType: int
-        description: Denormalized partner identifier from parent order.
+        description: Raw Odoo field 'Sequence' from sale_order_line.sequence (int).
+
       - name: company_id
+        businessName: Company ID
         logicalType: integer
         physicalType: int
         description: Odoo company identifier.
+
       - name: currency_id
+        businessName: Currency ID
         logicalType: integer
         physicalType: int
         description: Line currency identifier.
+
+      - name: order_partner_id
+        businessName: Order Customer Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Denormalized partner identifier from parent order.
+
+      - name: salesman_id
+        businessName: Salesperson ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_users.id for the salesperson credited on the order line.
+
+      - name: product_id
+        businessName: Product
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to product_product.id (nullable on section/note lines).
+
+      - name: product_uom_id
+        businessName: Line Unit of Measure ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo uom_uom.id used for the ordered quantity on this line.
+
+      - name: linked_line_id
+        businessName: Linked Order Line ID
+        logicalType: integer
+        physicalType: int
+        description: Self-referencing foreign key to another sale_order_line.id (e.g. combo/optional line).
+
+      - name: combo_item_id
+        businessName: Combo Item ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo product_combo_item.id when the line belongs to a product combo.
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
       - name: state
+        businessName: State
         logicalType: string
         physicalType: string
         description: Order line lifecycle status (draft, sent, sale, cancel).
+
+      - name: display_type
+        businessName: Display Type
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Display Type' from sale_order_line.display_type (string).
+
+      - name: virtual_id
+        businessName: Virtual
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Virtual' from sale_order_line.virtual_id (string).
+
+      - name: linked_virtual_id
+        businessName: Linked Virtual
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Linked Virtual' from sale_order_line.linked_virtual_id (string).
+
+      - name: qty_delivered_method
+        businessName: Method to update delivered qty
+        logicalType: string
+        physicalType: string
+        description: 'Method to update delivered qty (Odoo sale_order_line.qty_delivered_method): According to product
+          configuration, the delivered quantity can be automatically computed by mechanism: - Manual: the quantity is
+          set manually on the line - Analytic From expenses: the quantity is the quantity sum.'
+
+      - name: invoice_status
+        businessName: Invoice Status
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Invoice Status' from sale_order_line.invoice_status (string).
+
+      - name: analytic_distribution
+        businessName: Analytic Distribution
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Analytic Distribution' from sale_order_line.analytic_distribution (string).
+
+      - name: extra_tax_data
+        businessName: Extra Tax Data
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Extra Tax Data' from sale_order_line.extra_tax_data (string).
+
+      - name: name
+        businessName: Description
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Description' from sale_order_line.name (string).
+
       - name: product_uom_qty
+        businessName: Quantity
         logicalType: number
         physicalType: decimal(38,18)
         description: Ordered quantity in unit of measure.
+
       - name: price_unit
+        businessName: Unit Price
         logicalType: number
         physicalType: decimal(38,18)
         description: Transaction unit price.
+
       - name: discount
+        businessName: Discount (%)
         logicalType: number
         physicalType: decimal(38,18)
         description: Line discount percentage (0-100).
+
       - name: price_subtotal
+        businessName: Subtotal
         logicalType: number
         physicalType: decimal(38,18)
         description: Line subtotal excluding tax.
+
       - name: price_total
+        businessName: Total
         logicalType: number
         physicalType: decimal(38,18)
         description: Line total including tax.
+
+      - name: price_reduce_taxexcl
+        businessName: Price Reduce Tax excl
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Price Reduce Tax excl' from sale_order_line.price_reduce_taxexcl (decimal(38,18)).
+
+      - name: price_reduce_taxinc
+        businessName: Price Reduce Tax incl
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Price Reduce Tax incl' from sale_order_line.price_reduce_taxinc (decimal(38,18)).
+
+      - name: qty_delivered
+        businessName: Delivery Quantity
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Delivery Quantity' from sale_order_line.qty_delivered (decimal(38,18)).
+
+      - name: qty_invoiced
+        businessName: Invoiced Quantity
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Invoiced Quantity' from sale_order_line.qty_invoiced (decimal(38,18)).
+
+      - name: qty_to_invoice
+        businessName: Quantity To Invoice
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Quantity To Invoice' from sale_order_line.qty_to_invoice (decimal(38,18)).
+
+      - name: untaxed_amount_invoiced
+        businessName: Untaxed Invoiced Amount
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Untaxed Invoiced Amount' from sale_order_line.untaxed_amount_invoiced (decimal(38,18)).
+
+      - name: untaxed_amount_to_invoice
+        businessName: Untaxed Amount To Invoice
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Untaxed Amount To Invoice' from sale_order_line.untaxed_amount_to_invoice (decimal(38,18)).
+
+      - name: is_downpayment
+        businessName: Is a down payment
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Is a down payment (Odoo sale_order_line.is_downpayment): Down payments are made when creating invoices
+          from a sales order. They are not copied when duplicating a sales order.'
+
+      - name: is_expense
+        businessName: Is expense
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Is expense (Odoo sale_order_line.is_expense): Is true if the sales order line comes from an expense
+          or a vendor bills.'
+
+      - name: collapse_prices
+        businessName: Collapse Prices
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Collapse Prices' from sale_order_line.collapse_prices (boolean).
+
+      - name: collapse_composition
+        businessName: Collapse Composition
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Collapse Composition' from sale_order_line.collapse_composition (boolean).
+
       - name: create_date
+        businessName: Created On
         logicalType: timestamp
         physicalType: timestamp_ntz
         description: Source creation timestamp (UTC wall-clock).
+
       - name: write_date
+        businessName: Last Updated on
         logicalType: timestamp
         physicalType: timestamp_ntz
         required: true
         description: Source last modification timestamp used for incremental lookback windows.
+
+      - name: technical_price_unit
+        businessName: Technical Price Unit
+        logicalType: number
+        physicalType: double
+        description: Raw Odoo field 'Technical Price Unit' from sale_order_line.technical_price_unit (double).
+
+      - name: price_tax
+        businessName: Total Tax
+        logicalType: number
+        physicalType: double
+        description: Raw Odoo field 'Total Tax' from sale_order_line.price_tax (double).
+
+      - name: customer_lead
+        businessName: Lead Time
+        logicalType: number
+        physicalType: double
+        description: 'Lead Time (Odoo sale_order_line.customer_lead): Number of days between the order confirmation and
+          the shipping of the products to the customer.'
+
+      - name: is_optional
+        businessName: Optional Line
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Optional Line' from sale_order_line.is_optional (boolean).
+
+      - name: _processing_time
+        businessName: Batch Processing Time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp (UTC, truncated to the hour) assigned during Lakehouse ingestion/transformation.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+    # --- 3.2 Data Quality Enforcement ---
+    # Bronze enforces schema evolution & quarantine in Spark (see customProperties below).
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: sale_order_line.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+
 roles:
   - role: fn_bronze_read
     access: read
     description: Read access to iceberg.bronze tables via Trino.
+
   - role: fn_bronze_write
     access: write
     description: Write access to iceberg.bronze tables.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: bronze_columns_mode
     value: evolve
+
   - property: bronze_data_type_mode
     value: freeze
+
   - property: bronze_missing_columns_mode
     value: freeze
+
   - property: bronze_quarantine_enabled
     value: true
+
   - property: bronze_quarantine_table
     value: iceberg.quarantine.bronze_dead_letter

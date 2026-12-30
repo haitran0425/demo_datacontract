@@ -22,7 +22,11 @@
             "warehouse/observability",
             "warehouse/observability/*",
             "warehouse/quarantine",
-            "warehouse/quarantine/*"
+            "warehouse/quarantine/*",
+            "warehouse/wap_silver",
+            "warehouse/wap_silver/*",
+            "warehouse/wap_gold",
+            "warehouse/wap_gold/*"
           ]
         }
       }
@@ -36,6 +40,14 @@
         "arn:aws:s3:::lakehouse/warehouse/gold/*",
         "arn:aws:s3:::lakehouse/warehouse/observability/*",
         "arn:aws:s3:::lakehouse/warehouse/quarantine/*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": [
+        "arn:aws:s3:::lakehouse/warehouse/wap_silver/*",
+        "arn:aws:s3:::lakehouse/warehouse/wap_gold/*"
       ]
     }
   ]

@@ -103,6 +103,14 @@
       "description": "Write access to iceberg.gold marts and facts"
     },
     {
+      "name": "fn_wap_read",
+      "description": "Read access to isolated iceberg.wap_silver and iceberg.wap_gold views"
+    },
+    {
+      "name": "fn_wap_write",
+      "description": "Create/replace/drop WAP views in iceberg.wap_silver and iceberg.wap_gold"
+    },
+    {
       "name": "fn_pii_masked",
       "description": "Subject to tag-based PII masking (PII_Hash and PII_ShowLast4)"
     },
@@ -114,16 +122,20 @@
   "job_roles": [
     {
       "name": "job_airflow",
-      "description": "Service role for Airflow observability queries",
+      "description": "Service role for Airflow WAP guard, WAP view management, and observability queries",
       "users": ["airflow"],
       "functions": [
         "fn_trino_access",
-        "fn_batch_metrics_read"
+        "fn_batch_metrics_read",
+        "fn_silver_read",
+        "fn_gold_read",
+        "fn_wap_read",
+        "fn_wap_write"
       ]
     },
     {
       "name": "job_data_engineer",
-      "description": "Data engineer with full Bronze/Silver/Gold/Observability/Quarantine access",
+      "description": "Data engineer with full Bronze/Silver/Gold/WAP/Observability/Quarantine access",
       "users": ["platform_admin"],
       "functions": [
         "fn_trino_access",
@@ -136,7 +148,9 @@
         "fn_silver_read",
         "fn_silver_write",
         "fn_gold_read",
-        "fn_gold_write"
+        "fn_gold_write",
+        "fn_wap_read",
+        "fn_wap_write"
       ]
     },
     {
@@ -165,14 +179,15 @@
     },
     {
       "name": "job_openmetadata",
-      "description": "Read-only service role for OpenMetadata metadata extraction and profiling across Bronze/Silver/Gold/Quarantine",
+      "description": "Read-only service role for OpenMetadata metadata extraction, profiling, and WAP DQ gate execution",
       "users": ["openmetadata"],
       "functions": [
         "fn_trino_access",
         "fn_bronze_read",
         "fn_bronze_quarantine_read",
         "fn_silver_read",
-        "fn_gold_read"
+        "fn_gold_read",
+        "fn_wap_read"
       ]
     }
   ],
@@ -203,6 +218,15 @@
       "adminUsers": ["admin"],
       "auditUsers": ["admin"],
       "trino_schemas": ["gold"]
+    },
+    {
+      "name": "WAP",
+      "description": "Isolated Write-Audit-Publish views (iceberg.wap_silver, iceberg.wap_gold) for OpenMetadata DQ gating",
+      "adminRoles": ["job_data_engineer"],
+      "auditRoles": ["job_data_engineer"],
+      "adminUsers": ["admin"],
+      "auditUsers": ["admin"],
+      "trino_schemas": ["wap_silver", "wap_gold"]
     }
   ],
   "trino_policies": [
@@ -433,6 +457,28 @@
           "roles": ["fn_fact_sale_order_confirmed_only"],
           "accesses": ["select"],
           "filterExpr": "line_state = 'sale'"
+        }
+      ]
+    },
+    {
+      "name": "wap_zone_access",
+      "description": "Least-privilege access to isolated WAP audit views (wap_silver, wap_gold) via function roles",
+      "zoneName": "WAP",
+      "policyType": 0,
+      "resources": {
+        "catalog": ["iceberg"],
+        "schema": ["wap_silver", "wap_gold"],
+        "table": ["*"],
+        "column": ["*"]
+      },
+      "policyItems": [
+        {
+          "roles": ["fn_wap_read"],
+          "accesses": ["select", "show"]
+        },
+        {
+          "roles": ["fn_wap_write"],
+          "accesses": ["create", "drop", "alter", "select", "show"]
         }
       ]
     }

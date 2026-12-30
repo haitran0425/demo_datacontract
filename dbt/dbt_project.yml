@@ -6,7 +6,6 @@ profile: lakehouse
 
 model-paths: ["models"]
 macro-paths: ["macros"]
-test-paths: ["tests"]
 
 models:
   lakehouse:
@@ -18,8 +17,6 @@ models:
         write.wap.enabled: "true"
       +pre-hook:
         - "{{ prepare_wap_branch() }}"
-      +post-hook:
-        - "{{ bootstrap_wap_branch() }}"
     gold:
       +schema: gold
       +tblproperties:
@@ -27,5 +24,3 @@ models:
         write.wap.enabled: "true"
       +pre-hook:
         - "{{ prepare_wap_branch() }}"
-      +post-hook:
-        - "{{ bootstrap_wap_branch() }}"

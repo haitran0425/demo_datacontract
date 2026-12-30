@@ -133,7 +133,7 @@ docker compose @stack exec -it -e TRINO_USER=analyst -w /opt/airflow/dags airflo
 
 Cấu hình tag hiện tại dùng HASH cho email và SHOW_LAST_4 cho số điện thoại; không kỳ vọng toàn bộ là NULL như bộ policy cũ. Đối chiếu cùng dòng có giá trị gốc bằng platform_admin; bảng rỗng hoặc cột vốn NULL chưa chứng minh masking. Để đối chiếu, dùng lệnh có getpass trên nhưng đổi `TRINO_USER=platform_admin` và nhập đúng mật khẩu của user đó. Kiểm tra analyst bị chặn đọc Bronze bằng cách đổi SQL sang `SELECT id FROM iceberg.bronze.res_partner LIMIT 1`.
 
-Trong Ranger → Audits → Access, lọc service Lakehouse Trino, user, thời gian và Allowed/Denied. Một query có thể có nhiều audit theo cột; `getColumnMask` Allowed không có nghĩa cho xem giá trị gốc. Cuối cùng trigger DAG `odoo_bronze_hourly` và xác nhận các task emit Asset vẫn Success.
+Trong Ranger → Audits → Access, lọc service Lakehouse Trino, user, thời gian và Allowed/Denied. Một query có thể có nhiều audit theo cột; `getColumnMask` Allowed không có nghĩa cho xem giá trị gốc. Cuối cùng trigger DAG `odoo_bronze_hourly` và xác nhận các task `check_pending_branch`, `audit_om`, `publish_wap` đều Success.
 
 Thực hiện checklist này trên từng máy sau setup; không suy ra mọi policy/row filter đã đúng chỉ từ một query thành công. Luồng Spark/dbt không đi qua plugin Ranger của Trino.
 

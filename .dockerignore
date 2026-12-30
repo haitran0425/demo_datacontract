@@ -4,3 +4,7 @@ infrastructure/*
 !infrastructure/airflow/
 !infrastructure/airflow/Dockerfile
 !infrastructure/airflow/dbt-requirements.txt
+!infrastructure/spark-thrift/
+infrastructure/spark-thrift/*
+!infrastructure/spark-thrift/openlineage-patch/
+!infrastructure/spark-thrift/openlineage-patch/**

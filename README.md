@@ -12,7 +12,7 @@ Hệ thống mô phỏng luồng dữ liệu nghiệp vụ bán hàng từ **Odo
 - **Lưu trữ & định dạng bảng:** Cụm MinIO 4 node (EC:2) sau Nginx + **Apache Iceberg** (hỗ trợ branching/WAP và time-travel).
 - **Xử lý & chuyển đổi:**
   - **Bronze:** PySpark Standalone (1 Master, 2 Workers) đọc tăng dần từ PostgreSQL và ghi Iceberg.
-  - **Silver & Gold:** `dbt Core` kết nối **Spark Thrift Server**, áp dụng mô hình **Iceberg WAP (`Write → Audit → Publish`)** để cô lập dữ liệu kiểm thử trước khi công bố lên nhánh `main`.
+  - **Silver & Gold:** `dbt Core` kết nối **Spark Thrift Server**, áp dụng mô hình **Iceberg WAP (`Write → Audit → Publish`)**; `dbt` chỉ thực hiện `Write` (kể cả lần nạp đầu vào nhánh tạm) và `Publish`, còn toàn bộ bước `Audit` chất lượng dữ liệu do **OpenMetadata `2.1.2`** thực thi trực tiếp trên Trino HTTPS (không dùng `dbt test`).
 - **Điều phối:** **Apache Airflow `3.3.2`** (`LocalExecutor`), đồng thời chạy trực tiếp **OpenMetadata Managed APIs (`2.1.2.0`)** nên không cần dựng thêm cụm Airflow thứ 2.
 - **Truy vấn & Bảo mật:** **Trino HTTPS** tích hợp plugin **Apache Ranger** kiểm soát truy cập theo role/zone và tự động masking cột dữ liệu nhạy cảm (PII).
 - **Quản trị & Quan sát dữ liệu:** **OpenMetadata `2.1.2`** (3 container tinh gọn: PostgreSQL, OpenSearch, Server) hiển thị Data Catalog, Lineage đa tầng, Data Contract UI, kết quả kiểm thử chất lượng, Profiler và bắn cảnh báo sự cố qua **Discord**.
@@ -34,20 +34,20 @@ flowchart LR
 
     subgraph Runtime["Lớp 2 - 4: Runtime Enforcement (Airflow 3.3.2)"]
         Bronze["Bronze: Spark Schema Gate<br/>(Đọc contracts/bronze/*.odcs.yaml)<br/>Lỗi -> Quarantine + exit 42"]
-        Silver["Silver: dbt + Iceberg WAP<br/>(Write -> Audit -> Publish)<br/>Lỗi error -> Chặn nhánh main"]
-        Gold["Gold: dbt Model Contract (enforced)<br/>+ Iceberg WAP + Airflow DeadlineAlert<br/>(Đọc SLA từ contracts/gold/)"]
+        Silver["Silver: dbt Write + OpenMetadata Audit Gate<br/>(Write -> OM TestSuite trên wap_silver -> Publish)<br/>Lỗi Blocking/Inconclusive -> Chặn nhánh main"]
+        Gold["Gold: dbt Model Contract (enforced)<br/>+ OpenMetadata Audit Gate (wap_gold)<br/>+ Airflow DeadlineAlert (budget 30p)"]
         Bronze --> Silver --> Gold
     end
 
     subgraph Gov["Lớp 5: Governance, Security & Observability"]
-        Ranger["Apache Ranger + Trino HTTPS<br/>(Tự động sync tag & policy masking PII)"]
-        OM["OpenMetadata 2.1.2<br/>Catalog | Lineage | Contract UI<br/>Observability & UI Agents (Airflow 3.3.2)"]
-        Discord["Discord Alerts<br/>(Pipeline, Schema Drift, SLA, Quality)"]
+        Ranger["Apache Ranger + Trino HTTPS<br/>(PII masking + Zone WAP tối thiểu cho wap_*)"]
+        OM["OpenMetadata 2.1.2<br/>Catalog | Lineage | Contract UI<br/>WAP DQ Gate & Trino Profiler"]
+        Discord["Discord Alerts<br/>(Pipeline, Schema Drift, SLA, OM DQ)"]
     end
 
     Git --> CLI & Pytest
     Git --> Bronze & Gold & Ranger & OM
-    Gold -->|"sync_openmetadata<br/>(manifest + run_results + Profiler)"| OM
+    Bronze & Silver & Gold -->|"OpenLineage HTTP (Spark)<br/>+ WAP audit_om & OM UI Agents"| OM
     Bronze & Gold & OM --> Discord
 ```
 
@@ -57,15 +57,15 @@ flowchart LR
 |---|---|---|---|
 | **1. Git & CI/CD** (*Shift-Left*) | Cú pháp chuẩn ODCS v3.2.0, phát hiện thay đổi phá vỡ cấu trúc (*breaking changes*), kiểm tra đồng bộ cột Gold và danh sách PII | `datacontract-cli` (`lint`, `breaking`) + `pytest` trong [`.github/workflows/data-contract-ci.yml`](.github/workflows/data-contract-ci.yml) | Đỏ CI, chặn merge PR trước khi code vào `main` |
 | **2. Tầng Bronze** | Schema đầu vào từ Odoo (cột bắt buộc, kiểu dữ liệu, kiểm soát schema drift) | Spark Schema Gate ([`spark/jobs/common/bronze.py`](spark/jobs/common/bronze.py)) đọc trực tiếp `contracts/bronze/*.odcs.yaml` | Chặn ghi vào Bronze, đẩy bản ghi lỗi sang `iceberg.quarantine.bronze_dead_letter`, bắn Discord và dừng job (`exit 42`) |
-| **3. Tầng Silver** | Chất lượng dữ liệu (`not_null`, `unique`, logic nghiệp vụ) | `dbt test` trên nhánh Iceberg WAP cô lập `audit_<run_id>` ([`airflow/dags/task_groups/dbt_wap.py`](airflow/dags/task_groups/dbt_wap.py)) | Test mức `error` fail → chặn `Publish`, nhánh `main` giữ nguyên dữ liệu sạch cũ; test mức `warn` ghi nhận vào `run_results.json` |
-| **4. Tầng Gold** | Schema cứng đầu ra + chất lượng mô hình Star Schema (SCD2, khóa ngoại) + SLA Freshness | `dbt Model Contract (enforced: true)` khớp 1-1 với `contracts/gold/*.odcs.yaml` + Iceberg WAP + Airflow `DeadlineAlert` ([`airflow/dags/odoo_hourly.py`](airflow/dags/odoo_hourly.py)) | Sai schema → dừng ngay bước `Write`; fail test → chặn `Publish`; quá hạn SLA (budget 15p / SLO 75p) → `SyncCallback` bắn alert `CRITICAL` về Discord |
-| **5. Bảo mật & Quản trị** | Che dữ liệu nhạy cảm PII + hiển thị hợp đồng, Lineage, Observability & sự cố | [`scripts/init_ranger.py`](scripts/init_ranger.py) (sync PII từ ODCS sang Ranger) + **OpenMetadata `2.1.2`** ([`airflow/dags/utils/openmetadata.py`](airflow/dags/utils/openmetadata.py), [`scripts/sync_odcs_to_openmetadata.py`](scripts/sync_odcs_to_openmetadata.py), [`scripts/init_openmetadata_alerts.py`](scripts/init_openmetadata_alerts.py)) | Mask tự động cột PII qua Trino; cập nhật trạng thái hợp đồng & 70+ kết quả test lên OpenMetadata UI, bắn Discord (`/slack`) và theo dõi Incident |
+| **3. Tầng Silver** | Chất lượng dữ liệu (`not_null`, `unique`, logic nghiệp vụ) trên nhánh tạm `audit_<run_id>` | **OpenMetadata `TestSuiteWorkflow`** ([`openmetadata/om_gate.py`](openmetadata/om_gate.py)) chạy trực tiếp qua Trino HTTPS trên view `iceberg.wap_silver.*` (`SECURITY INVOKER`); rule `DQGate.Warning` chạy hậu kiểm trên bảng thật qua pipeline riêng từng bảng ([`scripts/init_openmetadata_warning_pipeline.py`](scripts/init_openmetadata_warning_pipeline.py)) | Test `DQGate.Blocking` (hoặc chưa gắn nhãn) fail → chặn `Publish` (`exit 1`), nhánh `main` giữ nguyên; lỗi hạ tầng/kết quả cũ → fail-closed (`exit 2`); `DQGate.Warning` chạy hậu kiểm trên `main` và gửi cảnh báo mà không chặn publish |
+| **4. Tầng Gold** | Schema cứng đầu ra + chất lượng Star Schema (SCD2, khóa ngoại) + SLA Freshness | `dbt Model Contract (enforced: true)` lúc `Write` + **OpenMetadata DQ Gate** trên `iceberg.wap_gold.*` + Airflow `DeadlineAlert` ([`airflow/dags/odoo_hourly.py`](airflow/dags/odoo_hourly.py)) | Sai schema → dừng ngay bước `Write`; fail test OM → chặn `Publish` (chặn luôn lượt sau qua `check_pending_branch` tới khi sửa hoặc hủy bằng `wap_discard_branch`); quá hạn SLA (budget 30p / SLO 75p) → bắn alert `CRITICAL` về Discord |
+| **5. Bảo mật & Quản trị** | Che dữ liệu nhạy cảm PII + cô lập quyền schema `wap_*` + hiển thị hợp đồng, **Lineage 4 chặng** & Profiler | [`scripts/init_ranger.py`](scripts/init_ranger.py) (sync PII từ ODCS + Security Zone `WAP` tối thiểu) + **OpenLineage Spark** (`openlineage-spark` trên Spark Bronze & Spark Thrift → `POST /api/v1/openlineage/lineage`) + **OpenMetadata `2.1.2`** (UI Agents + [`scripts/sync_odcs_to_openmetadata.py`](scripts/sync_odcs_to_openmetadata.py), [`scripts/init_openmetadata_openlineage.py`](scripts/init_openmetadata_openlineage.py), [`scripts/init_openmetadata_warning_pipeline.py`](scripts/init_openmetadata_warning_pipeline.py), [`scripts/init_openmetadata_alerts.py`](scripts/init_openmetadata_alerts.py)) | Mask tự động cột PII qua Trino; `openmetadata` chỉ đọc (gồm `wap_*`), `analyst`/`bi_lead` không truy cập được `wap_*`; **OpenLineage** tự động cập nhật Table & Column Lineage `Odoo Postgres → Bronze → Silver → Gold` ngay khi Spark/dbt chạy |
 
 ### Phân vai các công cụ Data Contract chính
 
 - **`Data Contract CLI`:** Hoạt động ở giai đoạn phát triển & CI/CD để validate cú pháp ODCS (`lint`) và ngăn chặn breaking changes (`breaking`) trước khi triển khai.
-- **`Spark + dbt (Iceberg WAP) + Airflow SLA`:** Thực thi ràng buộc hợp đồng trực tiếp khi ETL chạy (chặn dữ liệu xấu ở Quarantine hoặc nhánh `audit`, giám sát độ trễ SLA).
-- **`OpenMetadata 2.1.2` (tích hợp trực tiếp Airflow `3.3.2`):** Đóng vai trò trung tâm quản trị cho Data Consumer (DA/BI/Nghiệp vụ), Data Owner và Data Engineer — hiển thị **Data Catalog**, **Lineage** đa tầng, **Contract UI** (đồng bộ 1 chiều từ Git), **Observability** (nhận `manifest.json` + `run_results.json` của WAP, chạy Trino Profiler & UI Agents/Test Suites) và cảnh báo sự cố.
+- **`Spark + dbt (Write/Publish WAP & Gold Model Contract) + Airflow SLA`:** Thực thi schema contract ở Bronze/Gold, ghi và công bố nhánh Iceberg cô lập (`audit_<run_id>`), bảo vệ nhánh lỗi (`check_pending_branch` / `wap_discard_branch`) và giám sát độ trễ SLA (budget 30 phút).
+- **`OpenMetadata 2.1.2` (tích hợp trực tiếp Airflow `3.3.2` + OpenLineage HTTP):** Trực tiếp **thực thi toàn bộ Data Quality test trong luồng WAP** (`audit_om` qua Trino HTTPS trên `wap_silver.*`/`wap_gold.*`, hỗ trợ thêm/sửa rule ngay trên UI), nhận trực tiếp **Table & Column Lineage 4 chặng** từ Spark Bronze & Spark Thrift qua **OpenLineage**, đồng thời làm trung tâm **Data Catalog**, **Contract UI**, **Profiler Agent**, **Auto Classification** và cảnh báo Discord (`/slack`).
 
 ---
 
@@ -76,12 +76,13 @@ flowchart LR
 ├── compose/                    # Docker Compose: source (Odoo), lakehouse, spark, airflow, ranger, openmetadata
 ├── infrastructure/
 │   ├── airflow/                # Dockerfile Airflow 3.3.2 (cài sẵn Spark client, dbt, datacontract-cli, OpenMetadata 2.1.2)
-│   ├── openmetadata/           # Cấu hình ingestion (Postgres, Trino Metadata, dbt Artifacts, Trino Profiler)
+│   ├── openmetadata/           # Cấu hình mẫu khởi tạo metadata ingestion (Postgres, Trino Metadata)
 │   ├── ranger/                 # Cấu hình RBAC, security zones, PII masking policies (ranger_config.json)
 │   └── trino/                  # Cấu hình Trino HTTPS + Iceberg catalog + Ranger plugin
-├── airflow/dags/               # DAG điều phối (odoo_hourly.py), task groups (bronze, dbt_wap), SLA alerts & sync_openmetadata
+├── airflow/dags/               # DAG điều phối (odoo_hourly.py, wap_discard_branch.py), task groups (bronze, dbt_wap), wap_guard & SLA alerts
+├── openmetadata/               # Chốt chặn WAP DQ Gate bằng OpenMetadata (om_client.py, om_sync.py, om_gate.py, test_catalog.py đọc inline SQL từ contracts/)
 ├── spark/jobs/                 # Spark Bronze ingestion & Schema Contract Gate (Quarantine)
-├── dbt/                        # Models Silver & Gold (enforced Model Contracts), Iceberg WAP macros & tests
+├── dbt/                        # Models Silver & Gold (enforced Model Contracts) và Iceberg WAP macros (không dùng dbt test)
 ├── simulator/                  # Dịch vụ giả lập dữ liệu nghiệp vụ Odoo qua XML-RPC
 ├── scripts/                    # Tự động hóa setup/start/stop, sync ODCS -> OpenMetadata, init Ranger & Discord alerts
 ├── tests/                      # Unit tests kiểm tra ODCS, đồng bộ dbt/Ranger và cấu hình OpenMetadata (pytest)

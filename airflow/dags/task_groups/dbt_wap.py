@@ -1,14 +1,19 @@
-"""Reusable Cosmos + Iceberg Write-Audit-Publish (WAP) task group for dbt layers.
+"""Reusable Cosmos + Iceberg Write-Audit-Publish (WAP) task group gated by OpenMetadata DQ.
 
-All dbt data quality tests remain inside `audit_wap` (executing on the isolated Iceberg
-WAP branch via Spark Thrift). Both `manifest.json` and `run_results.json` are copied to
-the shared `DBT_ARTIFACTS_DIR/<layer>/` volume so OpenMetadata ingests test results,
-lineage, and soft warnings after the DAG completes.
+1. write_wap  : dbt writes selected models into isolated Iceberg branch `audit_<run_id>` (no `dbt test`).
+2. audit_om   : Pre-publish gate — OpenMetadata executes Blocking DQ tests on HTTPS Trino views
+                `iceberg.wap_<layer>.*` (pointing to `audit_<run_id>`). Fail-closed before publish.
+3. publish_wap: dbt fast-forwards Iceberg `main` -> `audit_<run_id>` only after `audit_om` passes.
+
+Post-publish Warning monitoring runs independently via per-table OpenMetadata Data Quality
+pipelines (`{layer}_{table}_dq_pipeline`, initialized by
+`scripts/init_openmetadata_warning_pipeline.py`) without custom monitor code in ETL DAGs.
 """
+
+from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -18,23 +23,19 @@ from airflow.sdk import task, task_group
 from cosmos import DbtTaskGroup, ExecutionConfig, ProfileConfig, ProjectConfig, RenderConfig
 from cosmos.constants import ExecutionMode, LoadMode, TestBehavior
 
-from utils.alerts import build_wap_audit_failure_callback
+from utils.alerts import OM_GATE_REPORT_ROOT, build_wap_audit_failure_callback
 from utils.common import LakehouseBashOperator
 
 DBT_PROJECT = Path("/opt/lakehouse/dbt")
 DBT_EXECUTABLE = "/home/airflow/dbt-venv/bin/dbt"
-DBT_TEST_FAILURE_EXIT_CODE = 1
-DEFAULT_DBT_ARTIFACTS_DIR = "/opt/lakehouse/dbt-artifacts"
+OM_GATE_SCRIPT = "/opt/lakehouse/om-dq/om_gate.py"
+DQ_FAILED_EXIT_CODE = 1
 DEFAULT_WAP_BRANCH_TEMPLATE = (
     "audit_{{ run_id | replace('-', '_') | replace(':', '_') | replace('.', '_') | replace('+', '_') }}"
 )
-
-
-def _format_dbt_flag_list(flag: str, values: list[str]) -> str:
-    if not values:
-        return ""
-    joined = " ".join(shlex.quote(value) for value in values)
-    return f"{flag} {joined} "
+DEFAULT_PROCESSING_TIME_TEMPLATE = (
+    "{{ (dag_run.data_interval_start or dag_run.logical_date or dag_run.run_after).isoformat() }}"
+)
 
 
 def dbt_wap_group(
@@ -46,15 +47,9 @@ def dbt_wap_group(
     wap_branch: str = DEFAULT_WAP_BRANCH_TEMPLATE,
     operator_args: dict | None = None,
     dbt_vars: dict | None = None,
+    enable_om_audit: bool = True,
 ):
-    """Create a reusable Write -> Audit -> Publish TaskGroup for any dbt layer.
-
-    1. write_wap: Cosmos DbtTaskGroup executing selected dbt models on `wap_branch`.
-    2. audit_wap: Runs `dbt test` on `wap_branch`, snapshots `manifest.json` +
-       `run_results.json` to `DBT_ARTIFACTS_DIR/<layer>/` for OpenMetadata ingestion,
-       and fails without retry on test failures (exit 1) while alerting Discord.
-    3. publish_wap: Fast-forwards Iceberg `main` -> `wap_branch` and drops `wap_branch`.
-    """
+    """Create a reusable Write -> OpenMetadata Audit -> Publish TaskGroup for a dbt layer."""
     resolved_group_id = group_id or f"{layer}_dbt_wap"
     resolved_select = [f"path:models/{layer}"] if select is None else select
     resolved_exclude = ["tag:test"] if exclude is None else exclude
@@ -66,16 +61,15 @@ def dbt_wap_group(
     if operator_args:
         resolved_operator_args.update(operator_args)
 
-    audit_vars_json = json.dumps({"wap_branch": wap_branch, **(dbt_vars or {})})
-    select_flags = _format_dbt_flag_list("--select", resolved_select)
-    exclude_flags = _format_dbt_flag_list("--exclude", resolved_exclude)
-
     exclude_tags = [
         item.split(":", 1)[1]
         for item in resolved_exclude
         if item.startswith("tag:")
     ]
-    artifacts_layer_dir = f"${{DBT_ARTIFACTS_DIR:-{DEFAULT_DBT_ARTIFACTS_DIR}}}/{layer}"
+    report_path_template = (
+        f"{OM_GATE_REPORT_ROOT}/"
+        "{{ ti.dag_id }}/{{ ti.task_id }}/{{ run_id }}/{{ ti.try_number }}/verdict.json"
+    )
 
     @task_group(group_id=resolved_group_id)
     def _wap_group() -> None:
@@ -101,38 +95,7 @@ def dbt_wap_group(
             operator_args=resolved_operator_args,
         )
 
-        audit_wap = LakehouseBashOperator(
-            task_id="audit_wap",
-            execution_timeout=timedelta(minutes=5),
-            do_xcom_push=False,
-            no_retry_exit_codes=(DBT_TEST_FAILURE_EXIT_CODE,),
-            no_retry_reason="dbt WAP audit test failure",
-            on_failure_callback=build_wap_audit_failure_callback(layer=layer),
-            env={
-                "DBT_TARGET_PATH": (
-                    "/tmp/dbt/audit_wap/"
-                    "{{ ti.dag_id }}/{{ ti.task_id }}/{{ run_id }}/{{ ti.try_number }}"
-                ),
-                "DBT_WAP_BRANCH": wap_branch,
-            },
-            append_env=True,
-            bash_command=(
-                f"set +e; "
-                f"{DBT_EXECUTABLE} test "
-                f"{select_flags}"
-                f"{exclude_flags}"
-                f"--project-dir {DBT_PROJECT} "
-                f"--profiles-dir {DBT_PROJECT} "
-                f"--profile lakehouse "
-                f"--target wap_audit "
-                f"--vars '{audit_vars_json}'; "
-                f"rc=$?; "
-                f'mkdir -p "{artifacts_layer_dir}" && '
-                f'[ -f "$DBT_TARGET_PATH/manifest.json" ] && cp -f "$DBT_TARGET_PATH/manifest.json" "{artifacts_layer_dir}/manifest.json" || true; '
-                f'[ -f "$DBT_TARGET_PATH/run_results.json" ] && cp -f "$DBT_TARGET_PATH/run_results.json" "{artifacts_layer_dir}/run_results.json" || true; '
-                f"exit $rc"
-            ),
-        )
+        tables_flag = f"--tables '{','.join(tables)}' " if tables else ""
 
         @task(
             task_id="publish_wap",
@@ -181,6 +144,26 @@ def dbt_wap_group(
 
         publish_wap = publish_wap_task(wap_branch_resolved=wap_branch)
 
-        write_wap >> audit_wap >> publish_wap
+        if enable_om_audit:
+            audit_om = LakehouseBashOperator(
+                task_id="audit_om",
+                execution_timeout=timedelta(minutes=20),
+                do_xcom_push=False,
+                no_retry_exit_codes=(DQ_FAILED_EXIT_CODE,),
+                no_retry_reason="OpenMetadata WAP DQ gate blocked publish",
+                on_failure_callback=build_wap_audit_failure_callback(layer=layer),
+                bash_command=(
+                    f"exec python {OM_GATE_SCRIPT} "
+                    f"--layer {layer} "
+                    f"--branch '{wap_branch}' "
+                    f"--processing-time '{DEFAULT_PROCESSING_TIME_TEMPLATE}' "
+                    f"--run-id '{{{{ run_id }}}}' "
+                    f"{tables_flag}"
+                    f"--report-path '{report_path_template}'"
+                ),
+            )
+            write_wap >> audit_om >> publish_wap
+        else:
+            write_wap >> publish_wap
 
     return _wap_group()

@@ -1,15 +1,24 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-silver-sale-order
 name: silver_sale_order_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Cleansed and deduplicated Odoo sales order change-log (unique per id + write_date) in Iceberg Silver.
-  usage: Feeds Gold dim_date, fact_sales, and fact_product_sales; subject to Ranger confirmed-order row filter for analysts.
+  usage: Feeds Gold dim_date, fact_sales, and fact_product_sales; subject to Ranger confirmed-order row filter for
+    analysts.
   limitations: Monetary fields are normalized to decimal(16,2).
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: trino-silver
     type: trino
@@ -18,100 +27,440 @@ servers:
     port: 8443
     catalog: iceberg
     schema: silver
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: sale_order
     physicalName: sale_order
     physicalType: table
     description: Cleansed sales order change-log partitioned by hours(write_date).
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo sales order ID.
+
+      - name: campaign_id
+        businessName: UTM Campaign ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo utm_campaign.id for marketing attribution.
+
+      - name: source_id
+        businessName: UTM Source ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo utm_source.id for marketing source attribution.
+
+      - name: medium_id
+        businessName: UTM Medium ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo utm_medium.id for marketing channel attribution.
+
+      - name: company_id
+        businessName: Company ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_company.id identifying the owning legal entity.
+
+      - name: partner_id
+        businessName: Customer
+        logicalType: integer
+        physicalType: int
+        required: true
+        description: Foreign key to res_partner.id.
+
+      - name: pending_email_template_id
+        businessName: Pending Email Template ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo mail_template.id for pending order notifications.
+
+      - name: journal_id
+        businessName: Invoicing Journal ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_journal.id used when invoicing the order.
+
+      - name: partner_invoice_id
+        businessName: Invoice Address Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to res_partner.id for the billing/invoice address.
+
+      - name: partner_shipping_id
+        businessName: Delivery Address Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to res_partner.id for the shipping/delivery address.
+
+      - name: fiscal_position_id
+        businessName: Fiscal Position ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_fiscal_position.id for tax and account mapping.
+
+      - name: payment_term_id
+        businessName: Payment Term ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_payment_term.id governing payment due dates.
+
+      - name: preferred_payment_method_line_id
+        businessName: Preferred Payment Method Line ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_payment_method_line.id preferred for order payment.
+
+      - name: pricelist_id
+        businessName: Pricelist ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo product_pricelist.id applied to the order.
+
+      - name: currency_id
+        businessName: Currency ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_currency.id for monetary values on this record.
+
+      - name: user_id
+        businessName: Assigned Salesperson ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_users.id representing the assigned salesperson or account owner.
+
+      - name: team_id
+        businessName: Sales Team ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo crm_team.id representing the sales team.
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
+      - name: access_token
+        businessName: Security Token
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: Pass-through Odoo field 'Security Token' from sale_order.access_token (string).
+
+      - name: name
+        businessName: Order Reference
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Order Reference' from sale_order.name (string).
+
+      - name: state
+        businessName: State
+        logicalType: string
+        physicalType: string
+        required: true
+        description: Order lifecycle status (draft, sent, sale, cancel); used by Ranger row-level filter.
+
+      - name: client_order_ref
+        businessName: Customer Reference
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Customer Reference' from sale_order.client_order_ref (string).
+
+      - name: origin
+        businessName: Source Document
+        logicalType: string
+        physicalType: string
+        description: 'Source Document (Odoo sale_order.origin): Reference of the document that generated this sales order
+          request.'
+
+      - name: reference
+        businessName: Payment Ref.
+        logicalType: string
+        physicalType: string
+        description: 'Payment Ref. (Odoo sale_order.reference): The payment communication of this sale order.'
+
+      - name: signed_by
+        businessName: Signed By
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: Pass-through Odoo field 'Signed By' from sale_order.signed_by (string).
+
+      - name: invoice_status
+        businessName: Invoice Status
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Invoice Status' from sale_order.invoice_status (string).
+
+      - name: validity_date
+        businessName: Expiration
+        logicalType: date
+        physicalType: date
+        description: 'Expiration (Odoo sale_order.validity_date): Validity of the quotation. After this date, you will
+          no longer be able to sign and pay it.'
+
+      - name: note
+        businessName: Terms and conditions
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Terms and conditions' from sale_order.note (string).
+
+      - name: currency_rate
+        businessName: Currency Rate
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Pass-through Odoo field 'Currency Rate' from sale_order.currency_rate (decimal(38,18)).
+
+      - name: amount_untaxed
+        businessName: Untaxed Amount
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order subtotal excluding tax.
+
+      - name: amount_tax
+        businessName: Taxes
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order tax amount.
+
+      - name: amount_total
+        businessName: Total
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Order total including tax.
+
+      - name: locked
+        businessName: Locked
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Locked (Odoo sale_order.locked): Locked orders cannot be modified.'
+
+      - name: require_signature
+        businessName: Online signature
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Online signature (Odoo sale_order.require_signature): Request a online signature from the customer
+          to confirm the order.'
+
+      - name: require_payment
+        businessName: Online payment
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Online payment (Odoo sale_order.require_payment): Request a online payment from the customer to
+          confirm the order.'
+
+      - name: create_date
+        businessName: Created On
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Timestamp when the source record was originally created in Odoo PostgreSQL (UTC wall-clock).
+
+      - name: commitment_date
+        businessName: Delivery Date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: 'Delivery Date (Odoo sale_order.commitment_date): This is the delivery date promised to the customer.
+          If set, the delivery order will be scheduled based on this date rather than product lead times.'
+
+      - name: date_order
+        businessName: Order Date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Order creation/confirmation timestamp.
+
+      - name: signed_on
+        businessName: Signed On
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Pass-through Odoo field 'Signed On' from sale_order.signed_on (timestamp_ntz).
+
       - name: write_date
+        businessName: Last Updated on
         logicalType: timestamp
         physicalType: timestamp_ntz
         primaryKey: true
         primaryKeyPosition: 2
         required: true
         description: Source order version timestamp.
-      - name: partner_id
+
+      - name: prepayment_percent
+        businessName: Prepayment percentage
+        logicalType: number
+        physicalType: double
+        description: 'Prepayment percentage (Odoo sale_order.prepayment_percent): The percentage of the amount needed
+          that must be paid by the customer to confirm the order.'
+
+      - name: sale_order_template_id
+        businessName: Quotation Template ID
         logicalType: integer
         physicalType: int
-        required: true
-        description: Foreign key to res_partner.id.
-      - name: order_name
+        description: Foreign key to Odoo sale_order_template.id used to build the quotation.
+
+      - name: customizable_pdf_form_fields
+        businessName: Customizable PDF Form Fields
         logicalType: string
         physicalType: string
-        description: Cleaned human-readable order number.
-      - name: state
-        logicalType: string
-        physicalType: string
-        required: true
-        description: Order lifecycle status (draft, sent, sale, cancel); used by Ranger row-level filter.
-      - name: date_order
-        logicalType: timestamp
-        physicalType: timestamp_ntz
-        description: Order creation/confirmation timestamp.
-      - name: amount_untaxed
-        logicalType: number
-        physicalType: decimal(16,2)
-        description: Order subtotal excluding tax.
-      - name: amount_tax
-        logicalType: number
-        physicalType: decimal(16,2)
-        description: Order tax amount.
-      - name: amount_total
-        logicalType: number
-        physicalType: decimal(16,2)
-        description: Order total including tax.
+        description: Pass-through Odoo field 'Customizable PDF Form Fields' from sale_order.customizable_pdf_form_fields
+          (string).
+
       - name: _processing_time
+        businessName: Batch Processing Time
         logicalType: timestamp
         physicalType: timestamp
         required: true
         description: Logical hourly batch timestamp.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+      - name: order_name
+        businessName: Order Name
+        logicalType: string
+        physicalType: string
+        description: Cleaned human-readable order number.
+
+      - name: _silver_processed_at
+        businessName: Silver Processed At
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when the dbt Silver model processed and staged this record.
+
+      - name: _silver_model_name
+        businessName: Silver Model Name
+        logicalType: string
+        physicalType: string
+        description: Name of the dbt Silver model that materialized this record.
+
+      - name: _record_hash
+        businessName: Record Hash
+        logicalType: string
+        physicalType: string
+        description: Deterministic MD5 hash of tracked Silver business attributes used for change detection and deduplication.
+
+    # --- 3.2 Data Quality Rules (Inline Trino SQL - OpenMetadata WAP) ---
     quality:
-      - type: custom
-        engine: dbt
+      - name: assert_sale_order_validity
+        type: sql
         severity: error
-        implementation: assert_sale_order_validity
-        description: "sale_order.state must be one of ('draft', 'sent', 'sale', 'cancel')."
-      - type: custom
-        engine: dbt
+        mustBe: 0
+        description: sale_order.state must be one of ('draft', 'sent', 'sale', 'cancel').
+        query: |
+          SELECT id, write_date, state
+          FROM iceberg.wap_silver.sale_order
+          WHERE (state IS NULL OR state NOT IN ('draft', 'sent', 'sale', 'cancel'))
+            AND _processing_time = (SELECT processing_time FROM iceberg.wap_silver.current_batch)
+
+      - name: assert_sale_order_line_reconciliation
+        type: sql
         severity: warning
-        implementation: assert_sale_order_line_reconciliation
-        description: ">=90% of orders satisfy ABS(order.amount_total - SUM(line.price_total)) <= 0.01."
+        mustBe: 0
+        description: '>=90% of orders satisfy ABS(order.amount_total - SUM(line.price_total)) <= 0.01.'
+        query: |
+          WITH affected AS (
+              SELECT id AS order_id FROM iceberg.silver.sale_order
+              WHERE id IS NOT NULL AND _processing_time = (SELECT processing_time FROM iceberg.wap_silver.current_batch)
+              UNION
+              SELECT order_id FROM iceberg.silver.sale_order_line
+              WHERE order_id IS NOT NULL AND _processing_time = (SELECT processing_time FROM iceberg.wap_silver.current_batch)
+          ),
+          latest_orders AS (
+              SELECT id AS order_id, amount_total,
+                     row_number() OVER (PARTITION BY id ORDER BY write_date DESC, _processing_time DESC, _ingestion_ts DESC) AS rn
+              FROM iceberg.silver.sale_order
+              WHERE id IN (SELECT order_id FROM affected)
+          ),
+          latest_lines AS (
+              SELECT order_id, display_type, price_total,
+                     row_number() OVER (PARTITION BY id ORDER BY write_date DESC, _processing_time DESC, _ingestion_ts DESC) AS rn
+              FROM iceberg.silver.sale_order_line
+              WHERE order_id IN (SELECT order_id FROM affected)
+          ),
+          line_totals AS (
+              SELECT order_id, sum(price_total) AS lines_total
+              FROM latest_lines
+              WHERE rn = 1 AND display_type IS NULL
+              GROUP BY order_id
+          ),
+          stats AS (
+              SELECT count(*) AS total_orders,
+                     count_if(abs(coalesce(o.amount_total, 0) - coalesce(l.lines_total, 0)) <= 0.01) AS matched_orders
+              FROM latest_orders o
+              LEFT JOIN line_totals l ON l.order_id = o.order_id
+              WHERE o.rn = 1
+          )
+          SELECT * FROM stats
+          WHERE total_orders > 0 AND CAST(matched_orders AS double) / total_orders < 0.90
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: sale_order.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Silver dbt models and WAP execution.
+
 roles:
   - role: fn_silver_read
     access: read
     description: Read access to iceberg.silver tables via Trino.
+
   - role: fn_fact_sale_order_confirmed_only
     access: read
     description: Row-level filter restricting silver.sale_order to state = 'sale'.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: dbt_contract_enforced
     value: false
+
   - property: dbt_on_schema_change
     value: append_new_columns

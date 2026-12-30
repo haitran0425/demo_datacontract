@@ -82,6 +82,7 @@ services:
       ODOO_JDBC_USER: ${ODOO_JDBC_USER:-odoo}
       ODOO_JDBC_PASSWORD: ${ODOO_JDBC_PASSWORD:-}
       OPENMETADATA_CONFIG_DIR: /opt/lakehouse/openmetadata
+      OPENMETADATA_DQ_DIR: /opt/lakehouse/om-dq
       OPENMETADATA_API_URL: http://openmetadata-server:8585/api
       OPENMETADATA_JWT_TOKEN: ${OPENMETADATA_JWT_TOKEN:-}
       TRINO_URL: https://trino:8443/v1/statement
@@ -97,6 +98,7 @@ services:
       - airflow-logs:/opt/airflow/logs
       - ./contracts:/opt/lakehouse/contracts:ro
       - ./infrastructure/openmetadata:/opt/lakehouse/openmetadata:ro
+      - ./openmetadata:/opt/lakehouse/om-dq:ro
       - ./spark/jobs:/opt/lakehouse/jobs:ro
       - ./dbt:/opt/lakehouse/dbt:ro
       - dbt-artifacts:/opt/lakehouse/dbt-artifacts

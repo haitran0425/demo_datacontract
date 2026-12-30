@@ -125,7 +125,7 @@ Script tạo bucket private `lakehouse`, ba policy và ba user từ `.env`. Kỳ
 |---|---|---|
 | Ingest | Scheduler/Spark ingestion | Đọc/ghi/xóa Bronze, Observability, Quarantine |
 | Transform | Spark Thrift/dbt | Đọc Bronze; đọc/ghi/xóa Silver, Gold, Observability |
-| Trino | Trino | Đọc Bronze, Silver, Gold, Observability, Quarantine |
+| Trino | Trino | Đọc Bronze, Silver, Gold, Observability, Quarantine; đọc/ghi/xóa view metadata trên `wap_silver`, `wap_gold` |
 
 `init-minio.ps1` không xóa dữ liệu, nhưng chạy lại sẽ đồng bộ policy và secret user theo `.env`.
 
@@ -173,13 +173,13 @@ Sau khi Thrift sẵn sàng:
 .\scripts\setup.ps1 catalog
 ```
 
-Kỳ vọng sáu dòng `Namespace ready`: default, dbt_test, bronze, silver, gold, observability. Script không tạo bảng nghiệp vụ; DAG tạo bảng ở lượt chạy đầu. **Chạy lại sau mỗi lần reset catalog** để tránh `SCHEMA_NOT_FOUND: iceberg.default`.
+Kỳ vọng tám dòng `Namespace ready`: default, dbt_test, bronze, silver, gold, wap_silver, wap_gold, observability. Script không tạo bảng nghiệp vụ; DAG tạo bảng (rỗng trên `main`, ghi dữ liệu đầu vào nhánh tạm `audit_<run_id>`) ở lượt chạy đầu. **Chạy lại sau mỗi lần reset catalog** để tránh `SCHEMA_NOT_FOUND: iceberg.default`.
 
 **Tùy chọn cho giao diện soạn policy:** cấu hình JDBC lookup theo **mục 4** của [docs/ranger.md](ranger.md): điền password Trino platform_admin và URL HTTPS kèm truststore, **Test Connection → Save**. Lookup giúp chọn catalog/schema/table/column khi viết policy, không phải điều kiện để pipeline chạy hoặc để plugin tải policy. Cấu hình lookup đã hoạt động thì giữ nguyên; bảng/cột nghiệp vụ chỉ xuất hiện sau khi pipeline tạo chúng.
 
 ### 9. Chạy lượt nạp đầu và kiểm thử
 
-Đăng nhập [UI Airflow theo hướng dẫn ở bước 7](#airflow-login) trước khi trigger. DAG `odoo_bronze_hourly`: **Bronze → Silver Write/Audit/Publish → Gold Write/Audit/Publish → Sync OpenMetadata**. Ingestion lọc theo `write_date`, nên Success vẫn có thể đọc 0 dòng nếu cửa sổ quá hẹp.
+Đăng nhập [UI Airflow theo hướng dẫn ở bước 7](#airflow-login) trước khi trigger. DAG `odoo_bronze_hourly`: **Check Pending Branch → Bronze → Silver Write / OpenMetadata Audit (`audit_om`) / Publish → Gold Write / OpenMetadata Audit (`audit_om`) / Publish**. Lưu ý cần điền sẵn `OPENMETADATA_JWT_TOKEN` và chạy `python .\scripts\init_ranger.py` (để có Security Zone `WAP` cho `wap_silver`/`wap_gold`) trước khi trigger lượt đầu vì `audit_om` dùng OpenMetadata qua Trino HTTPS làm chốt chặn publish. Ingestion lọc theo `write_date`, nên Success vẫn có thể đọc 0 dòng nếu cửa sổ quá hẹp.
 
 Tính lookback từ dữ liệu nguồn ngay trước lượt chạy:
 
@@ -196,14 +196,18 @@ Script chỉ đọc nguồn, không trigger DAG. Trong Airflow, tạo **một ma
 
 Bật DAG để Scheduler xử lý. Chờ run hoàn tất, không trigger lặp lại. Bật lịch có thể tạo thêm scheduled run; các run hourly sau dùng lookback mặc định.
 
-Sau DAG success, đồng bộ metadata, hợp đồng ODCS v3.2.0 và cảnh báo Discord (`/slack`) vào OpenMetadata (chạy 1 lần khi khởi tạo bảng mới; các lần chạy DAG sau task `sync_openmetadata` sẽ tự đẩy `manifest.json` + `run_results.json` và chạy Trino Profiler, đồng thời có thể thêm/chạy **Agents** và **Test Suites** trực tiếp trên OpenMetadata UI):
+Sau DAG success, đồng bộ metadata bảng thật, hợp đồng ODCS v3.2.0 (kèm mô tả cột Catalog, Domain, Certification, Tier, PII tags), OpenLineage, 6 pipeline theo dõi Warning theo từng bảng và cảnh báo Discord (`/slack`) vào OpenMetadata (chạy 1 lần khi khởi tạo bảng mới; các lần chạy DAG sau `audit_om` tự đồng bộ view `wap_*` & chạy trực tiếp OpenMetadata Blocking Test Suites, còn **Metadata / Profiler / Warning DQ / Auto Classification** quản trị trực tiếp qua **OpenMetadata UI Agents**):
 
 ```powershell
 docker compose @stack exec airflow-scheduler metadata ingest -c /opt/lakehouse/openmetadata/postgres_metadata.yaml
 docker compose @stack exec airflow-scheduler metadata ingest -c /opt/lakehouse/openmetadata/trino_metadata.yaml
 python .\scripts\sync_odcs_to_openmetadata.py
+python .\scripts\init_openmetadata_openlineage.py
+python .\scripts\init_openmetadata_warning_pipeline.py
 python .\scripts\init_openmetadata_alerts.py
 ```
+
+*(OpenLineage trên Spark Bronze và Spark Thrift tự động bắn Table & Column Lineage 4 chặng `Odoo Postgres → Bronze → Silver → Gold` về `POST /api/v1/openlineage/lineage` mỗi khi DAG chạy; tùy chọn bổ sung: chạy `dbt compile --full-refresh` vào `/opt/lakehouse/dbt-artifacts/compile/manifest.json` rồi chạy **dbt Agent** trên OpenMetadata UI nếu muốn xem thêm Compiled SQL trên tab dbt.)*
 
 Kiểm tra kết nối Trino HTTPS từ Scheduler bằng client chuẩn:
 

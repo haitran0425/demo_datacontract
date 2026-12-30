@@ -1,23 +1,32 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-bronze-product-template
 name: bronze_product_template_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Raw Odoo product template catalog records ingested hourly from PostgreSQL into Iceberg Bronze.
   usage: Upstream source for iceberg.silver.product_template and Bronze schema-drift enforcement.
   limitations: Multilingual JSON fields such as name are normalized downstream in Silver.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: odoo-postgres
     type: postgres
     environment: production
     host: db
     port: 5432
-    database: "${ODOO_DATABASE:-odoo_db}"
+    database: ${ODOO_DATABASE:-odoo_db}
     schema: public
+
   - server: trino-bronze
     type: trino
     environment: production
@@ -25,102 +34,304 @@ servers:
     port: 8443
     catalog: iceberg
     schema: bronze
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: product_template
     physicalName: product_template
     physicalType: table
-    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    description: Complete Bronze table schema for product_template (all Odoo source columns and Lakehouse ingestion
+      metadata); new upstream columns evolve automatically while types and removals remain frozen.
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo primary key for product.template.
-      - name: name
-        logicalType: string
-        physicalType: string
-        description: Localized JSON product template name.
-      - name: default_code
-        logicalType: string
-        physicalType: string
-        description: Template internal reference code.
-      - name: type
-        logicalType: string
-        physicalType: string
-        description: Product type classification (consu, service, combo).
+
+      - name: sequence
+        businessName: Sequence
+        logicalType: integer
+        physicalType: int
+        description: 'Sequence (Odoo product_template.sequence): Gives the sequence order when displaying a product list.'
+
       - name: categ_id
+        businessName: Product Category ID
         logicalType: integer
         physicalType: int
         description: Product category identifier.
+
       - name: uom_id
+        businessName: Unit of Measure ID
         logicalType: integer
         physicalType: int
         description: Default unit-of-measure identifier.
+
       - name: company_id
+        businessName: Company ID
         logicalType: integer
         physicalType: int
         description: Odoo company identifier.
+
+      - name: color
+        businessName: Color Index
+        logicalType: integer
+        physicalType: int
+        description: Raw Odoo field 'Color Index' from product_template.color (int).
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
+      - name: type
+        businessName: Product Type
+        logicalType: string
+        physicalType: string
+        description: Product type classification (consu, service, combo).
+
+      - name: service_tracking
+        businessName: Create on Order
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Create on Order' from product_template.service_tracking (string).
+
+      - name: default_code
+        businessName: Internal Reference
+        logicalType: string
+        physicalType: string
+        description: Template internal reference code.
+
+      - name: name
+        businessName: Name
+        logicalType: string
+        physicalType: string
+        description: Localized JSON product template name.
+
+      - name: description
+        businessName: Description
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Description' from product_template.description (string).
+
+      - name: description_purchase
+        businessName: Purchase Description
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Purchase Description' from product_template.description_purchase (string).
+
+      - name: description_sale
+        businessName: Sales Description
+        logicalType: string
+        physicalType: string
+        description: 'Sales Description (Odoo product_template.description_sale): A description of the Product that you
+          want to communicate to your customers. This description will be copied to every Sales Order, Delivery Order
+          and Customer Invoice/Credit Note.'
+
+      - name: product_properties
+        businessName: Properties
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Properties' from product_template.product_properties (string).
+
       - name: list_price
+        businessName: Sales Price
         logicalType: number
         physicalType: decimal(38,18)
         description: Template base catalogue list price.
+
+      - name: volume
+        businessName: Volume
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Volume' from product_template.volume (decimal(38,18)).
+
+      - name: weight
+        businessName: Weight
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Weight' from product_template.weight (decimal(38,18)).
+
       - name: sale_ok
+        businessName: Sales
         logicalType: boolean
         physicalType: boolean
         description: Can-be-sold flag.
+
       - name: purchase_ok
+        businessName: Purchase
         logicalType: boolean
         physicalType: boolean
         description: Can-be-purchased flag.
+
       - name: active
+        businessName: Active
         logicalType: boolean
         physicalType: boolean
         description: Active template flag.
+
+      - name: can_image_1024_be_zoomed
+        businessName: Can Image 1024 be zoomed
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Can Image 1024 be zoomed' from product_template.can_image_1024_be_zoomed (boolean).
+
+      - name: has_configurable_attributes
+        businessName: Is a configurable product
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Is a configurable product' from product_template.has_configurable_attributes (boolean).
+
+      - name: is_favorite
+        businessName: Favorite
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Favorite' from product_template.is_favorite (boolean).
+
       - name: create_date
+        businessName: Created On
         logicalType: timestamp
         physicalType: timestamp_ntz
         description: Source creation timestamp (UTC wall-clock).
+
       - name: write_date
+        businessName: Last Updated on
         logicalType: timestamp
         physicalType: timestamp_ntz
         required: true
         description: Source last modification timestamp used for incremental lookback windows.
+
+      - name: property_account_income_id
+        businessName: Income Account
+        logicalType: string
+        physicalType: string
+        description: 'Income Account (Odoo product_template.property_account_income_id): Keep this field empty to use
+          the default value from the product category.'
+
+      - name: property_account_expense_id
+        businessName: Expense Account
+        logicalType: string
+        physicalType: string
+        description: 'Expense Account (Odoo product_template.property_account_expense_id): Keep this field empty to use
+          the default value from the product category. If anglo-saxon accounting with automated valuation method is configured,
+          the expense account on the product category will be used.'
+
+      - name: service_type
+        businessName: Track Service
+        logicalType: string
+        physicalType: string
+        description: 'Track Service (Odoo product_template.service_type): Manually set quantities on order: Invoice based
+          on the manually entered quantity, without creating an analytic account. Timesheets on contract: Invoice based
+          on the tracked hours on the related timesheet. Create a.'
+
+      - name: expense_policy
+        businessName: Re-Invoice Costs
+        logicalType: string
+        physicalType: string
+        description: 'Re-Invoice Costs (Odoo product_template.expense_policy): Validated expenses, vendor bills, or stock
+          pickings (set up to track costs) can be invoiced to the customer at either cost or sales price.'
+
+      - name: invoice_policy
+        businessName: Invoicing Policy
+        logicalType: string
+        physicalType: string
+        description: 'Invoicing Policy (Odoo product_template.invoice_policy): Ordered Quantity: Invoice quantities ordered
+          by the customer. Delivered Quantity: Invoice quantities delivered to the customer.'
+
+      - name: sale_line_warn_msg
+        businessName: Sales Order Line Warning
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Sales Order Line Warning' from product_template.sale_line_warn_msg (string).
+
+      - name: _processing_time
+        businessName: Batch Processing Time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp (UTC, truncated to the hour) assigned during Lakehouse ingestion/transformation.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+    # --- 3.2 Data Quality Enforcement ---
+    # Bronze enforces schema evolution & quarantine in Spark (see customProperties below).
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: product_template.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+
 roles:
   - role: fn_bronze_read
     access: read
     description: Read access to iceberg.bronze tables via Trino.
+
   - role: fn_bronze_write
     access: write
     description: Write access to iceberg.bronze tables.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: bronze_columns_mode
     value: evolve
+
   - property: bronze_data_type_mode
     value: freeze
+
   - property: bronze_missing_columns_mode
     value: freeze
+
   - property: bronze_quarantine_enabled
     value: true
+
   - property: bronze_quarantine_table
     value: iceberg.quarantine.bronze_dead_letter

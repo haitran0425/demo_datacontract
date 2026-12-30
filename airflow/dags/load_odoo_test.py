@@ -8,7 +8,6 @@ from task_groups.dbt_wap import dbt_wap_group
 from utils.alerts import build_freshness_deadline_alert
 from utils.common import DEFAULT_ARGS, LOCAL_TZ, build_bronze_params
 from utils.contracts import load_contract_sla
-from utils.openmetadata import create_sync_openmetadata_task
 
 TEST_SLA = load_contract_sla(layer="bronze", table_name="test")
 
@@ -39,11 +38,8 @@ with DAG(
         select=["fqn:lakehouse.silver.test"],
         exclude=[],
         tables=["test"],
+        # Sandbox table only carries a Bronze ODCS schema-drift contract (no Silver ODCS DQ contract).
+        enable_om_audit=False,
     )
 
-    sync_openmetadata = create_sync_openmetadata_task(
-        layers=("silver",),
-        run_profiler=False,
-    )
-
-    bronze_group >> silver_group >> sync_openmetadata
+    bronze_group >> silver_group

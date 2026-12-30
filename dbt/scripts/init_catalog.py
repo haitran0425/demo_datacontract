@@ -24,6 +24,8 @@ try:
         "bronze",
         "silver",
         "gold",
+        "wap_silver",
+        "wap_gold",
         "observability",
     ):
         cursor.execute(

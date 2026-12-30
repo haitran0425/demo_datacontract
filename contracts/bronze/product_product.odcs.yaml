@@ -1,23 +1,32 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-bronze-product-product
 name: bronze_product_product_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Raw Odoo product variant records ingested hourly from PostgreSQL into Iceberg Bronze.
   usage: Upstream source for iceberg.silver.product_product and Bronze schema-drift enforcement.
   limitations: Joins with product_template downstream to enrich catalog names and list prices.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: odoo-postgres
     type: postgres
     environment: production
     host: db
     port: 5432
-    database: "${ODOO_DATABASE:-odoo_db}"
+    database: ${ODOO_DATABASE:-odoo_db}
     schema: public
+
   - server: trino-bronze
     type: trino
     environment: production
@@ -25,79 +34,198 @@ servers:
     port: 8443
     catalog: iceberg
     schema: bronze
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: product_product
     physicalName: product_product
     physicalType: table
-    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    description: Complete Bronze table schema for product_product (all Odoo source columns and Lakehouse ingestion
+      metadata); new upstream columns evolve automatically while types and removals remain frozen.
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo primary key for product.product.
+
       - name: product_tmpl_id
+        businessName: Product Template
         logicalType: integer
         physicalType: int
         required: true
         description: Foreign key to product_template.id.
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
       - name: default_code
+        businessName: Internal Reference
         logicalType: string
         physicalType: string
         description: Product variant SKU code.
+
       - name: barcode
+        businessName: Barcode
         logicalType: string
         physicalType: string
         description: Product variant barcode (nullable).
+
+      - name: combination_indices
+        businessName: Combination Indices
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Combination Indices' from product_product.combination_indices (string).
+
+      - name: standard_price
+        businessName: Cost
+        logicalType: string
+        physicalType: string
+        description: 'Cost (Odoo product_product.standard_price): Value of the product (automatically computed in AVCO).
+          Used to value the product when the purchase cost is not known (e.g. inventory adjustment). Used to compute margins
+          on sale orders.'
+
+      - name: volume
+        businessName: Volume
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Volume' from product_product.volume (decimal(38,18)).
+
+      - name: weight
+        businessName: Weight
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Weight' from product_product.weight (decimal(38,18)).
+
       - name: active
+        businessName: Active
         logicalType: boolean
         physicalType: boolean
         description: Active variant flag.
-      - name: create_date
-        logicalType: timestamp
-        physicalType: timestamp_ntz
-        description: Source creation timestamp (UTC wall-clock).
+
+      - name: can_image_variant_1024_be_zoomed
+        businessName: Can Variant Image 1024 be zoomed
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Can Variant Image 1024 be zoomed' from product_product.can_image_variant_1024_be_zoomed
+          (boolean).
+
+      - name: is_favorite
+        businessName: Favorite
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Favorite' from product_product.is_favorite (boolean).
+
+      - name: is_in_selected_section_of_order
+        businessName: Is In Selected Section Of Order
+        logicalType: boolean
+        physicalType: boolean
+        description: Raw Odoo field 'Is In Selected Section Of Order' from product_product.is_in_selected_section_of_order
+          (boolean).
+
       - name: write_date
+        businessName: Write Date
         logicalType: timestamp
         physicalType: timestamp_ntz
         required: true
         description: Source last modification timestamp used for incremental lookback windows.
+
+      - name: create_date
+        businessName: Created On
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Source creation timestamp (UTC wall-clock).
+
+      - name: _processing_time
+        businessName: Batch Processing Time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp (UTC, truncated to the hour) assigned during Lakehouse ingestion/transformation.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+    # --- 3.2 Data Quality Enforcement ---
+    # Bronze enforces schema evolution & quarantine in Spark (see customProperties below).
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: product_product.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+
 roles:
   - role: fn_bronze_read
     access: read
     description: Read access to iceberg.bronze tables via Trino.
+
   - role: fn_bronze_write
     access: write
     description: Write access to iceberg.bronze tables.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: bronze_columns_mode
     value: evolve
+
   - property: bronze_data_type_mode
     value: freeze
+
   - property: bronze_missing_columns_mode
     value: freeze
+
   - property: bronze_quarantine_enabled
     value: true
+
   - property: bronze_quarantine_table
     value: iceberg.quarantine.bronze_dead_letter

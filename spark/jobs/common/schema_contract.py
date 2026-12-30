@@ -106,7 +106,10 @@ def _parse_odcs_bronze_contract(raw: dict, fallback_table: str) -> SchemaContrac
     pinned_columns = {
         str(prop["name"]): str(prop["physicalType"])
         for prop in (table_obj.get("properties") or [])
-        if isinstance(prop, dict) and prop.get("name") and prop.get("physicalType")
+        if isinstance(prop, dict)
+        and prop.get("name")
+        and prop.get("physicalType")
+        and str(prop["name"]) not in BRONZE_METADATA_COLUMNS
     }
     custom = _extract_custom_properties(raw)
 

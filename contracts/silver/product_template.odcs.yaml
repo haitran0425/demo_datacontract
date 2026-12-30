@@ -1,15 +1,23 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-silver-product-template
 name: silver_product_template_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Cleansed and deduplicated Odoo product template change-log (unique per id + write_date) in Iceberg Silver.
   usage: Feeds Gold dim_product SCD Type 2 timeline with normalized English product names and catalogue list prices.
   limitations: Extracts English name ('$.en_US') from Odoo multilingual JSON field.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: trino-silver
     type: trino
@@ -18,86 +26,335 @@ servers:
     port: 8443
     catalog: iceberg
     schema: silver
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: product_template
     physicalName: product_template
     physicalType: table
     description: Cleansed product template change-log partitioned by hours(write_date).
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo product template ID.
+
+      - name: sequence
+        businessName: Sequence
+        logicalType: integer
+        physicalType: int
+        description: 'Sequence (Odoo product_template.sequence): Gives the sequence order when displaying a product list.'
+
+      - name: categ_id
+        businessName: Product Category ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo product_category.id classifying the product template.
+
+      - name: uom_id
+        businessName: Unit of Measure ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo uom_uom.id defining the default unit of measure.
+
+      - name: company_id
+        businessName: Company ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_company.id identifying the owning legal entity.
+
+      - name: color
+        businessName: Color Index
+        logicalType: integer
+        physicalType: int
+        description: Pass-through Odoo field 'Color Index' from product_template.color (int).
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
+      - name: type
+        businessName: Product Type
+        logicalType: string
+        physicalType: string
+        description: Product type classification (consu, service, combo).
+
+      - name: service_tracking
+        businessName: Create on Order
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Create on Order' from product_template.service_tracking (string).
+
+      - name: default_code
+        businessName: Internal Reference
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Internal Reference' from product_template.default_code (string).
+
+      - name: name
+        businessName: Name
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Name' from product_template.name (string).
+
+      - name: description
+        businessName: Description
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Description' from product_template.description (string).
+
+      - name: description_purchase
+        businessName: Purchase Description
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Purchase Description' from product_template.description_purchase (string).
+
+      - name: description_sale
+        businessName: Sales Description
+        logicalType: string
+        physicalType: string
+        description: 'Sales Description (Odoo product_template.description_sale): A description of the Product that you
+          want to communicate to your customers. This description will be copied to every Sales Order, Delivery Order
+          and Customer Invoice/Credit Note.'
+
+      - name: product_properties
+        businessName: Properties
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Properties' from product_template.product_properties (string).
+
+      - name: list_price
+        businessName: Sales Price
+        logicalType: number
+        physicalType: decimal(16,2)
+        description: Template base catalogue list price (>= 0).
+
+      - name: volume
+        businessName: Volume
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Pass-through Odoo field 'Volume' from product_template.volume (decimal(38,18)).
+
+      - name: weight
+        businessName: Weight
+        logicalType: number
+        physicalType: decimal(16,4)
+        description: Pass-through Odoo field 'Weight' from product_template.weight (decimal(16,4)).
+
+      - name: sale_ok
+        businessName: Sales
+        logicalType: boolean
+        physicalType: boolean
+        description: Can-be-sold flag.
+
+      - name: purchase_ok
+        businessName: Purchase
+        logicalType: boolean
+        physicalType: boolean
+        description: Can-be-purchased flag.
+
+      - name: active
+        businessName: Active
+        logicalType: boolean
+        physicalType: boolean
+        description: Active template flag.
+
+      - name: can_image_1024_be_zoomed
+        businessName: Can Image 1024 be zoomed
+        logicalType: boolean
+        physicalType: boolean
+        description: Pass-through Odoo field 'Can Image 1024 be zoomed' from product_template.can_image_1024_be_zoomed
+          (boolean).
+
+      - name: has_configurable_attributes
+        businessName: Is a configurable product
+        logicalType: boolean
+        physicalType: boolean
+        description: Pass-through Odoo field 'Is a configurable product' from product_template.has_configurable_attributes
+          (boolean).
+
+      - name: is_favorite
+        businessName: Favorite
+        logicalType: boolean
+        physicalType: boolean
+        description: Pass-through Odoo field 'Favorite' from product_template.is_favorite (boolean).
+
+      - name: create_date
+        businessName: Created On
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Timestamp when the source record was originally created in Odoo PostgreSQL (UTC wall-clock).
+
       - name: write_date
+        businessName: Last Updated on
         logicalType: timestamp
         physicalType: timestamp_ntz
         primaryKey: true
         primaryKeyPosition: 2
         required: true
         description: Source template version timestamp.
-      - name: product_name_clean
+
+      - name: property_account_income_id
+        businessName: Income Account
         logicalType: string
         physicalType: string
-        description: Cleaned English product name extracted from JSON name.
-      - name: type
+        description: 'Income Account (Odoo product_template.property_account_income_id): Keep this field empty to use
+          the default value from the product category.'
+
+      - name: property_account_expense_id
+        businessName: Expense Account
         logicalType: string
         physicalType: string
-        description: Product type classification (consu, service, combo).
-      - name: list_price
-        logicalType: number
-        physicalType: decimal(16,2)
-        description: Template base catalogue list price (>= 0).
-      - name: sale_ok
-        logicalType: boolean
-        physicalType: boolean
-        description: Can-be-sold flag.
-      - name: purchase_ok
-        logicalType: boolean
-        physicalType: boolean
-        description: Can-be-purchased flag.
-      - name: active
-        logicalType: boolean
-        physicalType: boolean
-        description: Active template flag.
+        description: 'Expense Account (Odoo product_template.property_account_expense_id): Keep this field empty to use
+          the default value from the product category. If anglo-saxon accounting with automated valuation method is configured,
+          the expense account on the product category will be used.'
+
+      - name: service_type
+        businessName: Track Service
+        logicalType: string
+        physicalType: string
+        description: 'Track Service (Odoo product_template.service_type): Manually set quantities on order: Invoice based
+          on the manually entered quantity, without creating an analytic account. Timesheets on contract: Invoice based
+          on the tracked hours on the related timesheet. Create a.'
+
+      - name: expense_policy
+        businessName: Re-Invoice Costs
+        logicalType: string
+        physicalType: string
+        description: 'Re-Invoice Costs (Odoo product_template.expense_policy): Validated expenses, vendor bills, or stock
+          pickings (set up to track costs) can be invoiced to the customer at either cost or sales price.'
+
+      - name: invoice_policy
+        businessName: Invoicing Policy
+        logicalType: string
+        physicalType: string
+        description: 'Invoicing Policy (Odoo product_template.invoice_policy): Ordered Quantity: Invoice quantities ordered
+          by the customer. Delivered Quantity: Invoice quantities delivered to the customer.'
+
+      - name: sale_line_warn_msg
+        businessName: Sales Order Line Warning
+        logicalType: string
+        physicalType: string
+        description: Pass-through Odoo field 'Sales Order Line Warning' from product_template.sale_line_warn_msg (string).
+
       - name: _processing_time
+        businessName: Batch Processing Time
         logicalType: timestamp
         physicalType: timestamp
         required: true
         description: Logical hourly batch timestamp.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+      - name: product_name_clean
+        businessName: Product Name Clean
+        logicalType: string
+        physicalType: string
+        description: Cleaned English product name extracted from JSON name.
+
+      - name: description_sale_clean
+        businessName: Cleaned Sales Description
+        logicalType: string
+        physicalType: string
+        description: Normalized plain-text English sales description extracted and trimmed from Odoo JSONB description_sale.
+
+      - name: _silver_processed_at
+        businessName: Silver Processed At
+        logicalType: timestamp
+        physicalType: timestamp
+        description: UTC timestamp when the dbt Silver model processed and staged this record.
+
+      - name: _silver_model_name
+        businessName: Silver Model Name
+        logicalType: string
+        physicalType: string
+        description: Name of the dbt Silver model that materialized this record.
+
+      - name: _record_hash
+        businessName: Record Hash
+        logicalType: string
+        physicalType: string
+        description: Deterministic MD5 hash of tracked Silver business attributes used for change detection and deduplication.
+
+    # --- 3.2 Data Quality Rules (Inline Trino SQL - OpenMetadata WAP) ---
     quality:
-      - type: custom
-        engine: dbt
+      - name: assert_product_template_validity
+        type: sql
         severity: error
-        implementation: assert_product_template_validity
-        description: "product_template.list_price must be >= 0."
+        mustBe: 0
+        description: product_template.list_price must be >= 0.
+        query: |
+          SELECT id, write_date, list_price
+          FROM iceberg.wap_silver.product_template
+          WHERE list_price < 0
+            AND _processing_time = (SELECT processing_time FROM iceberg.wap_silver.current_batch)
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: product_template.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Silver dbt models and WAP execution.
+
 roles:
   - role: fn_silver_read
     access: read
     description: Read access to iceberg.silver tables via Trino.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: dbt_contract_enforced
     value: false
+
   - property: dbt_on_schema_change
     value: append_new_columns

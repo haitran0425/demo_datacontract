@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 from pyspark import StorageLevel
 from pyspark.sql import SparkSession, functions as F
 
+from common.openlineage import build_openlineage_spark_config
 from common.schema_contract import enforce_schema_contract, load_bronze_contract
 
 
@@ -13,7 +14,7 @@ DEFAULT_PARALLEL_MIN_ROWS = 100_000
 
 def create_spark(app_name: str) -> SparkSession:
     """Create the shared Spark session used by all Bronze jobs."""
-    return (
+    builder = (
         SparkSession.builder.appName(app_name)
         .config("spark.sql.catalog.iceberg", "org.apache.iceberg.spark.SparkCatalog")
         .config("spark.sql.catalog.iceberg.type", "jdbc")
@@ -39,8 +40,10 @@ def create_spark(app_name: str) -> SparkSession:
         )
         # Odoo/PostgreSQL stores write_date as UTC wall-clock values.
         .config("spark.sql.session.timeZone", "UTC")
-        .getOrCreate()
     )
+    for key, value in build_openlineage_spark_config().items():
+        builder = builder.config(key, value)
+    return builder.getOrCreate()
 
 
 def _parse_timestamp(value: str) -> datetime:

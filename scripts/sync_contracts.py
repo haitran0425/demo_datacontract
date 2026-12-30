@@ -107,6 +107,20 @@ def validate_contract(path: Path, raw: dict[str, Any]) -> list[str]:
             if not prop.get("physicalType"):
                 errors.append(f"{path}: column '{col_name}' missing 'physicalType'.")
 
+        for idx, rule in enumerate(table_obj.get("quality") or []):
+            if not isinstance(rule, dict):
+                errors.append(f"{path}: quality[{idx}] must be a mapping.")
+                continue
+            rule_name = str(rule.get("name") or "").strip()
+            if not rule_name:
+                errors.append(f"{path}: quality[{idx}] missing 'name'.")
+            if rule.get("type") != "sql":
+                errors.append(f"{path}: quality '{rule_name or idx}' must have type='sql' (got {rule.get('type')!r}).")
+            if not str(rule.get("query") or "").strip():
+                errors.append(f"{path}: quality '{rule_name or idx}' missing inline 'query'.")
+            if rule.get("severity") not in {"error", "warning"}:
+                errors.append(f"{path}: quality '{rule_name or idx}' has invalid severity {rule.get('severity')!r}.")
+
     return errors
 
 
@@ -136,31 +150,6 @@ def _build_dbt_model_entry(raw: dict[str, Any]) -> dict[str, Any]:
         }
         if prop.get("description"):
             col["description"] = str(prop["description"]).strip()
-
-        tests: list[Any] = []
-        if prop.get("required") is True:
-            tests.append("not_null")
-        if prop.get("unique") is True:
-            tests.append("unique")
-
-        for rel in prop.get("relationships") or []:
-            if isinstance(rel, dict) and rel.get("type") == "foreignKey" and rel.get("to"):
-                target_parts = str(rel["to"]).split(".")
-                if len(target_parts) == 2:
-                    ref_model, ref_field = target_parts
-                    tests.append(
-                        {
-                            "relationships": {
-                                "arguments": {
-                                    "to": f"ref('{ref_model}')",
-                                    "field": ref_field,
-                                }
-                            }
-                        }
-                    )
-
-        if tests:
-            col["tests"] = tests
 
         columns.append(col)
 
@@ -193,7 +182,7 @@ def render_gold_models_yml(contracts_dir: Path = DEFAULT_CONTRACTS_DIR) -> str:
         "# AUTO-GENERATED FROM contracts/gold/*.odcs.yaml BY scripts/sync_contracts.py\n"
         "# Edit the ODCS v3.2.0 contracts in contracts/gold/ and re-run:\n"
         "#   python scripts/sync_contracts.py --sync-dbt\n"
-        "# SCD2 integrity, catalog quality, and fact validity tests live in dbt/tests/gold/.\n\n"
+        "# No dbt tests here: every data quality rule executes in OpenMetadata (openmetadata/test_catalog.py).\n\n"
     )
     body = yaml.safe_dump(
         payload,
@@ -257,4 +246,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

@@ -32,6 +32,28 @@ properties = {
         os.environ.get("AWS_REGION", "us-east-1"),
 }
 
+om_jwt = os.environ.get("OPENMETADATA_JWT_TOKEN", "").strip()
+ol_disabled = os.environ.get("OPENLINEAGE_DISABLED", "").strip().lower() in ("1", "true", "yes")
+if om_jwt and not ol_disabled:
+    om_api = os.environ.get("OPENMETADATA_API_URL", "http://openmetadata-server:8585/api").strip().rstrip("/")
+    om_base = om_api[:-4] if om_api.endswith("/api") else om_api
+    properties.update(
+        {
+            "spark.extraListeners": "io.openlineage.spark.agent.OpenLineageSparkListener",
+            "spark.openlineage.namespace": os.environ.get("OPENLINEAGE_NAMESPACE", "lakehouse_spark").strip()
+            or "lakehouse_spark",
+            "spark.openlineage.transport.type": "http",
+            "spark.openlineage.transport.url": om_base,
+            "spark.openlineage.transport.endpoint": "/api/v1/openlineage/lineage",
+            "spark.openlineage.transport.auth.type": "api_key",
+            "spark.openlineage.transport.auth.apiKey": om_jwt,
+            "spark.openlineage.transport.timeoutInMillis": os.environ.get("OPENLINEAGE_TIMEOUT_MS", "5000").strip()
+            or "5000",
+            "spark.openlineage.columnLineage.datasetLineageEnabled": "true",
+            "spark.openlineage.facets.disabled": "[spark_unknown;spark.logicalPlan]",
+        }
+    )
+
 path = "/tmp/spark-thrift.properties"
 fd = os.open(
     path,

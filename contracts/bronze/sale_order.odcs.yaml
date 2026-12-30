@@ -1,23 +1,32 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-bronze-sale-order
 name: bronze_sale_order_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: odoo-sales-lakehouse
+
 description:
   purpose: Raw Odoo sales order headers ingested hourly from PostgreSQL into Iceberg Bronze.
   usage: Upstream source for iceberg.silver.sale_order and Bronze schema-drift enforcement.
   limitations: Captures incremental write_date snapshots; hard deletes in OLTP are not tracked.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: odoo-postgres
     type: postgres
     environment: production
     host: db
     port: 5432
-    database: "${ODOO_DATABASE:-odoo_db}"
+    database: ${ODOO_DATABASE:-odoo_db}
     schema: public
+
   - server: trino-bronze
     type: trino
     environment: production
@@ -25,99 +34,370 @@ servers:
     port: 8443
     catalog: iceberg
     schema: bronze
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: sale_order
     physicalName: sale_order
     physicalType: table
-    description: Pinned core columns enforced at the Bronze ingest gate; non-pinned source columns evolve automatically.
+    description: Complete Bronze table schema for sale_order (all Odoo source columns and Lakehouse ingestion metadata);
+      new upstream columns evolve automatically while types and removals remain frozen.
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: id
+        businessName: ID
         logicalType: integer
         physicalType: int
         primaryKey: true
         primaryKeyPosition: 1
         required: true
         description: Natural Odoo primary key for sale.order.
-      - name: name
-        logicalType: string
-        physicalType: string
-        description: Human-readable order reference number (e.g. S00144).
-      - name: state
-        logicalType: string
-        physicalType: string
-        description: Order lifecycle status (draft, sent, sale, cancel).
+
+      - name: campaign_id
+        businessName: UTM Campaign ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo utm_campaign.id for marketing attribution.
+
+      - name: source_id
+        businessName: UTM Source ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo utm_source.id for marketing source attribution.
+
+      - name: medium_id
+        businessName: UTM Medium ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo utm_medium.id for marketing channel attribution.
+
+      - name: company_id
+        businessName: Company ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo company identifier.
+
       - name: partner_id
+        businessName: Customer
         logicalType: integer
         physicalType: int
         required: true
         description: Foreign key to res_partner.id.
-      - name: company_id
+
+      - name: pending_email_template_id
+        businessName: Pending Email Template ID
         logicalType: integer
         physicalType: int
-        description: Odoo company identifier.
+        description: Foreign key to Odoo mail_template.id for pending order notifications.
+
+      - name: journal_id
+        businessName: Invoicing Journal ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_journal.id used when invoicing the order.
+
+      - name: partner_invoice_id
+        businessName: Invoice Address Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to res_partner.id for the billing/invoice address.
+
+      - name: partner_shipping_id
+        businessName: Delivery Address Partner ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to res_partner.id for the shipping/delivery address.
+
+      - name: fiscal_position_id
+        businessName: Fiscal Position ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_fiscal_position.id for tax and account mapping.
+
+      - name: payment_term_id
+        businessName: Payment Term ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_payment_term.id governing payment due dates.
+
+      - name: preferred_payment_method_line_id
+        businessName: Preferred Payment Method Line ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo account_payment_method_line.id preferred for order payment.
+
+      - name: pricelist_id
+        businessName: Pricelist ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo product_pricelist.id applied to the order.
+
       - name: currency_id
+        businessName: Currency ID
         logicalType: integer
         physicalType: int
         description: Transaction currency identifier.
-      - name: date_order
-        logicalType: timestamp
-        physicalType: timestamp_ntz
-        description: Order timestamp stored as UTC wall-clock timestamp_ntz.
+
+      - name: user_id
+        businessName: Assigned Salesperson ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo res_users.id representing the assigned salesperson or account owner.
+
+      - name: team_id
+        businessName: Sales Team ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo crm_team.id representing the sales team.
+
+      - name: create_uid
+        businessName: Created By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that created the source record.
+
+      - name: write_uid
+        businessName: Last Updated By User ID
+        logicalType: integer
+        physicalType: int
+        description: Odoo user ID (res_users.id) that last modified the source record.
+
+      - name: access_token
+        businessName: Security Token
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: Raw Odoo field 'Security Token' from sale_order.access_token (string).
+
+      - name: name
+        businessName: Order Reference
+        logicalType: string
+        physicalType: string
+        description: Human-readable order reference number (e.g. S00144).
+
+      - name: state
+        businessName: State
+        logicalType: string
+        physicalType: string
+        description: Order lifecycle status (draft, sent, sale, cancel).
+
+      - name: client_order_ref
+        businessName: Customer Reference
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Customer Reference' from sale_order.client_order_ref (string).
+
+      - name: origin
+        businessName: Source Document
+        logicalType: string
+        physicalType: string
+        description: 'Source Document (Odoo sale_order.origin): Reference of the document that generated this sales order
+          request.'
+
+      - name: reference
+        businessName: Payment Ref.
+        logicalType: string
+        physicalType: string
+        description: 'Payment Ref. (Odoo sale_order.reference): The payment communication of this sale order.'
+
+      - name: signed_by
+        businessName: Signed By
+        logicalType: string
+        physicalType: string
+        classification: confidential
+        description: Raw Odoo field 'Signed By' from sale_order.signed_by (string).
+
+      - name: invoice_status
+        businessName: Invoice Status
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Invoice Status' from sale_order.invoice_status (string).
+
+      - name: validity_date
+        businessName: Expiration
+        logicalType: date
+        physicalType: date
+        description: 'Expiration (Odoo sale_order.validity_date): Validity of the quotation. After this date, you will
+          no longer be able to sign and pay it.'
+
+      - name: note
+        businessName: Terms and conditions
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Terms and conditions' from sale_order.note (string).
+
+      - name: currency_rate
+        businessName: Currency Rate
+        logicalType: number
+        physicalType: decimal(38,18)
+        description: Raw Odoo field 'Currency Rate' from sale_order.currency_rate (decimal(38,18)).
+
       - name: amount_untaxed
+        businessName: Untaxed Amount
         logicalType: number
         physicalType: decimal(38,18)
         description: Order subtotal excluding tax.
+
       - name: amount_tax
+        businessName: Taxes
         logicalType: number
         physicalType: decimal(38,18)
         description: Total tax amount on the order.
+
       - name: amount_total
+        businessName: Total
         logicalType: number
         physicalType: decimal(38,18)
         description: Order grand total including tax.
+
+      - name: locked
+        businessName: Locked
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Locked (Odoo sale_order.locked): Locked orders cannot be modified.'
+
+      - name: require_signature
+        businessName: Online signature
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Online signature (Odoo sale_order.require_signature): Request a online signature from the customer
+          to confirm the order.'
+
+      - name: require_payment
+        businessName: Online payment
+        logicalType: boolean
+        physicalType: boolean
+        description: 'Online payment (Odoo sale_order.require_payment): Request a online payment from the customer to
+          confirm the order.'
+
       - name: create_date
+        businessName: Created On
         logicalType: timestamp
         physicalType: timestamp_ntz
         description: Source creation timestamp (UTC wall-clock).
+
+      - name: commitment_date
+        businessName: Delivery Date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: 'Delivery Date (Odoo sale_order.commitment_date): This is the delivery date promised to the customer.
+          If set, the delivery order will be scheduled based on this date rather than product lead times.'
+
+      - name: date_order
+        businessName: Order Date
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Order timestamp stored as UTC wall-clock timestamp_ntz.
+
+      - name: signed_on
+        businessName: Signed On
+        logicalType: timestamp
+        physicalType: timestamp_ntz
+        description: Raw Odoo field 'Signed On' from sale_order.signed_on (timestamp_ntz).
+
       - name: write_date
+        businessName: Last Updated on
         logicalType: timestamp
         physicalType: timestamp_ntz
         required: true
         description: Source last modification timestamp used for incremental lookback windows.
+
+      - name: prepayment_percent
+        businessName: Prepayment percentage
+        logicalType: number
+        physicalType: double
+        description: 'Prepayment percentage (Odoo sale_order.prepayment_percent): The percentage of the amount needed
+          that must be paid by the customer to confirm the order.'
+
+      - name: sale_order_template_id
+        businessName: Quotation Template ID
+        logicalType: integer
+        physicalType: int
+        description: Foreign key to Odoo sale_order_template.id used to build the quotation.
+
+      - name: customizable_pdf_form_fields
+        businessName: Customizable PDF Form Fields
+        logicalType: string
+        physicalType: string
+        description: Raw Odoo field 'Customizable PDF Form Fields' from sale_order.customizable_pdf_form_fields (string).
+
+      - name: _processing_time
+        businessName: Batch Processing Time
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Logical hourly batch timestamp (UTC, truncated to the hour) assigned during Lakehouse ingestion/transformation.
+
+      - name: _ingestion_ts
+        businessName: Bronze Ingestion Timestamp
+        logicalType: timestamp
+        physicalType: timestamp
+        description: Physical UTC timestamp when PySpark ingested the raw record into Iceberg Bronze.
+
+      - name: _ingestion_run_id
+        businessName: Ingestion Run ID
+        logicalType: string
+        physicalType: string
+        description: Airflow DAG run identifier that produced this Bronze batch.
+
+    # --- 3.2 Data Quality Enforcement ---
+    # Bronze enforces schema evolution & quarantine in Spark (see customProperties below).
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     element: sale_order.write_date
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: platform_admin
     role: Data Engineer
     description: Owns Bronze Spark ingestion, Iceberg storage, and schema contract enforcement.
+
 roles:
   - role: fn_bronze_read
     access: read
     description: Read access to iceberg.bronze tables via Trino.
+
   - role: fn_bronze_write
     access: write
     description: Write access to iceberg.bronze tables.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: bronze_columns_mode
     value: evolve
+
   - property: bronze_data_type_mode
     value: freeze
+
   - property: bronze_missing_columns_mode
     value: freeze
+
   - property: bronze_quarantine_enabled
     value: true
+
   - property: bronze_quarantine_table
     value: iceberg.quarantine.bronze_dead_letter

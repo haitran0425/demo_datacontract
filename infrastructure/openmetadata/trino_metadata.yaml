@@ -17,7 +17,7 @@ source:
     config:
       type: DatabaseMetadata
       includeTables: true
-      includeViews: false
+      includeViews: true
       markDeletedTables: true
       schemaFilterPattern:
         includes:
@@ -25,9 +25,12 @@ source:
           - "^silver$"
           - "^gold$"
           - "^quarantine$"
+          - "^wap_silver$"
+          - "^wap_gold$"
       tableFilterPattern:
         excludes:
           - "^bench_.*"
+          - "^current_batch$"
 
 sink:
   type: metadata-rest

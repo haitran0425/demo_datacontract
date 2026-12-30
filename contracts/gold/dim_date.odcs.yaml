@@ -1,15 +1,25 @@
+# ==============================================================================
+# 1. CONTRACT METADATA & DESCRIPTION
+# ==============================================================================
 apiVersion: v3.2.0
 kind: DataContract
 id: lakehouse-gold-dim-date
 name: gold_dim_date_contract
-version: 1.0.0
+version: 1.1.0
 status: active
 domain: sales
 dataProduct: sales-analytics-gold
+
 description:
-  purpose: Conformed calendar date dimension shared by Gold sales fact tables (1 row per calendar day plus unknown row -1).
+  purpose: Conformed calendar date dimension shared by Gold sales fact tables (1 row per calendar day plus unknown
+    row -1).
   usage: Join target for fact_sales.date_key and fact_product_sales.date_key in BI and reporting queries.
-  limitations: Calendar range dynamically expands from Silver sale_order dates with a 2021-2026 fallback bootstrap window.
+  limitations: Calendar range dynamically expands from Silver sale_order dates with a 2021-2026 fallback bootstrap
+    window.
+
+# ==============================================================================
+# 2. SERVERS (PHYSICAL LOCATION)
+# ==============================================================================
 servers:
   - server: trino-gold
     type: trino
@@ -18,13 +28,20 @@ servers:
     port: 8443
     catalog: iceberg
     schema: gold
+
+# ==============================================================================
+# 3. SCHEMA & DATA QUALITY RULES
+# ==============================================================================
 schema:
   - name: dim_date
     physicalName: dim_date
     physicalType: table
     description: Calendar dimension table with surrogate key date_key (yyyyMMdd; -1 for unknown).
+
+    # --- 3.1 Columns (Properties) ---
     properties:
       - name: date_key
+        businessName: Date Key
         logicalType: integer
         physicalType: int
         primaryKey: true
@@ -32,85 +49,129 @@ schema:
         required: true
         unique: true
         description: Calendar surrogate key (yyyyMMdd; -1 for unknown).
+
       - name: full_date
+        businessName: Full Date
         logicalType: date
         physicalType: date
         required: true
         unique: true
         description: Calendar date ('1900-01-01' for unknown row date_key = -1).
+
       - name: year
+        businessName: Year
         logicalType: integer
         physicalType: int
         description: Calendar year (1900 for unknown row).
+
       - name: quarter
+        businessName: Quarter
         logicalType: integer
         physicalType: int
         description: Calendar quarter number (1-4).
+
       - name: year_quarter
+        businessName: Year Quarter
         logicalType: string
         physicalType: string
         description: Human-readable quarter label (e.g. 2026-Q4; 'Unknown' for date_key = -1).
+
       - name: month
+        businessName: Month
         logicalType: integer
         physicalType: int
         description: Calendar month number (1-12).
+
       - name: month_name
+        businessName: Month Name
         logicalType: string
         physicalType: string
         description: Full English month name (e.g. December; 'Unknown' for date_key = -1).
+
       - name: year_month
+        businessName: Year Month
         logicalType: string
         physicalType: string
         description: Year-month label formatted as yyyy-MM.
+
       - name: week_of_year
+        businessName: Week Of Year
         logicalType: integer
         physicalType: int
         description: ISO week number of the year.
+
       - name: day_of_week
+        businessName: Day Of Week
         logicalType: integer
         physicalType: int
         description: ISO day of week (1=Monday .. 7=Sunday).
+
       - name: day_name
+        businessName: Day Name
         logicalType: string
         physicalType: string
         description: Full English day-of-week name (e.g. Saturday; 'Unknown' for date_key = -1).
+
       - name: is_weekend
+        businessName: Is Weekend
         logicalType: boolean
         physicalType: boolean
         description: True for Saturday and Sunday.
+
+    # --- 3.2 Data Quality Rules (Inline Trino SQL - OpenMetadata WAP) ---
     quality:
-      - type: custom
-        engine: dbt
+      - name: assert_dim_date_unknown_row
+        type: sql
         severity: error
-        implementation: assert_dim_date_unknown_row
+        mustBe: 0
         description: Unknown sentinel row date_key = -1 with full_date = '1900-01-01' must exist.
+        query: |
+          SELECT 'missing_unknown_date_row' AS failure_reason
+          WHERE NOT EXISTS (SELECT 1 FROM iceberg.wap_gold.dim_date WHERE date_key = -1)
+
+# ==============================================================================
+# 4. SLA & FRESHNESS
+# ==============================================================================
 slaProperties:
   - property: latency
     value: 75
     unit: minutes
     description: 75m freshness SLO (60m hourly + 5m source + 10m pipeline)
+
   - property: pipeline_budget
-    value: 15
+    value: 30
     unit: minutes
     description: Airflow DAG run completion budget from queue time.
+
+# ==============================================================================
+# 5. OWNERSHIP & ACCESS ROLES
+# ==============================================================================
 team:
   - username: bi_lead
     role: Data Owner
     description: Gold Security Zone administrator and BI product owner.
+
   - username: platform_admin
     role: Data Engineer
     description: Owns dbt Gold transformations and Iceberg WAP publishing.
+
 roles:
   - role: fn_gold_read
     access: read
     description: Read access to iceberg.gold dimensions and facts via Trino.
+
+# ==============================================================================
+# 6. SUPPORT & CUSTOM PROPERTIES
+# ==============================================================================
 support:
   - channel: discord-alerts
     tool: discord
-    url: "${DISCORD_WEBHOOK_URL}"
+    url: ${DISCORD_WEBHOOK_URL}
     scope: notifications
+
 customProperties:
   - property: dbt_contract_enforced
     value: true
+
   - property: dbt_on_schema_change
     value: fail

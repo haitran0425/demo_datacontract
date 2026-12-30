@@ -10,10 +10,10 @@ Start at the top when an alert fires — move from high-level alerts down to dat
 
 | Investigation Need | Primary Surface | How to Use It |
 | :--- | :--- | :--- |
-| **Real-time incident timeline** | Discord alerts channel (`DISCORD_WEBHOOK_URL` in `.env`) | First stop for `WARNING` and `CRITICAL` events: shows affected layer, DAG/run ID, Bronze `incident_id`, failing dbt tests, or freshness breach. |
-| **Task failures, exit codes & run latency** | Airflow UI (`http://localhost:8082`) → **DAG Grid / Logs / Gantt** | Check task logs and exit codes (`exit 42` = Bronze schema freeze, `exit 1` = dbt WAP audit failure, `exit 2` = dbt/catalog runtime error). Use Gantt view to locate slow or stuck tasks during a `DeadlineAlert`. |
-| **Data Catalog, Contract status, Volume & Freshness trends** | OpenMetadata UI (`http://localhost:8585`) → **Explore / Data Quality / Incidents** | Inspect ODCS Data Contract status (Pass/Fail), Column-Level Lineage, 30-day row count & `% NULL` profiler charts, dbt test results pushed by `sync_openmetadata`, and open Incidents. |
-| **Structured dbt audit results (pass/warn/fail)** | `lakehouse-platform-airflow-scheduler-1` → `/opt/lakehouse/dbt-artifacts/<layer>/run_results.json` (and `/tmp/dbt/audit_wap/...`) | Inspect exact warned/failed dbt test names, breached row counts, and compiled SQL paths from `audit_wap`. |
+| **Real-time incident timeline** | Discord alerts channel (`DISCORD_WEBHOOK_URL` in `.env`) | First stop for `WARNING` and `CRITICAL` events: shows affected layer, DAG/run ID, Bronze `incident_id`, failing OpenMetadata DQ tests, or freshness breach. |
+| **Task failures, exit codes & run latency** | Airflow UI (`http://localhost:8082`) → **DAG Grid / Logs / Gantt** | Check task logs and exit codes (`exit 42` = Bronze schema freeze, `exit 1` = OpenMetadata WAP DQ gate Blocking failure, `exit 2` = OpenMetadata/Trino inconclusive error). Use Gantt view to locate slow or stuck tasks during a `DeadlineAlert`. |
+| **Data Catalog, Contract status, Volume & Freshness trends** | OpenMetadata UI (`http://localhost:8585`) → **Explore / Data Quality / Incidents** | Inspect ODCS Data Contract UI, Table & Column-Level Lineage (via Spark OpenLineage HTTP), Blocking WAP DQ Test Suites on `wap_silver.*`/`wap_gold.*`, post-publish Warning DQ pipelines (`{layer}_{table}_dq_pipeline`) on published tables, **Profiler Agent** charts, and open Incidents. |
+| **Structured OM WAP gate verdicts (pass/block/warn)** | `lakehouse-platform-airflow-scheduler-1` → `/tmp/om_gate/<dag_id>/<task_id>/<run_id>/<try_number>/verdict.json` | Inspect exact blocked, inconclusive, and warned OpenMetadata test case names emitted by `audit_om`. |
 | **Quarantined Bronze payloads (`exit 42`)** | Trino / Spark → `iceberg.quarantine.bronze_dead_letter` | Filter by `incident_id` or `target_table` to inspect `violations`, `incoming_schema`, and JSON `raw_payload` rows blocked before Bronze. |
 | **Quarantined Silver / Gold rows (`exit 1` WAP)** | Trino / Spark → Silver/Gold table `FOR VERSION AS OF 'audit_<run_id>'` | Query the isolated WAP branch to inspect failing rows without affecting live `main`. Use the Trino Web UI (`https://localhost:8443`, self-signed TLS) if a query fails or stalls. |
 | **Slow, stuck, or OOM Spark jobs** | Spark Master (`:8081`), Workers (`:8083`, `:8084`), Driver (`:4040`), History (`:18080`) | Use `:4040` for active Bronze jobs and `:18080` for completed Bronze jobs (stages, shuffle spill, memory). Use `:8081`/`:8083`/`:8084` for worker logs and Spark Thrift executors (Thrift does not log to History Server). |
@@ -30,9 +30,9 @@ Match the **Discord alert title** below to jump directly to the corresponding pl
 | :--- | :--- | :--- | :--- | :--- |
 | **`Schema contract violation: <table>`** (`spark-schema-contract`) | `CRITICAL` | Schema change detected under `freeze` policy (`exit 42`, **no retry**). | Bronze write blocked; bad batch written to `iceberg.quarantine.bronze_dead_letter`; downstream Silver/Gold skipped. | [3.1](#31-bronze-schema-contract-violation-critical--exit-42) |
 | **`Schema drift handled: <table>`** (`spark-schema-contract`) | `WARNING` | Schema change detected under `evolve` policy (`exit 0`). | Bronze Iceberg table evolved via `ALTER TABLE ADD COLUMNS`; pipeline continues normally. | [3.2](#32-bronze-schema-drift-warning--evolve) |
-| **`WAP audit failed (<layer>)`** (`airflow-dbt-wap`) | `CRITICAL` | One or more blocking (`error`) dbt SLO tests failed in `audit_wap` (`exit 1`, **no retry**). | `publish_wap` blocked; live Iceberg `main` branch stays untouched; failed data remains isolated on `audit_<run_id>`. | [3.3](#33-silver--gold-wap-audit-failure-critical--exit-1) |
-| **`OpenMetadata Data Quality / Contract Alert`** (`openmetadata` via Discord `/slack`) | `WARNING` / `CRITICAL` | Pushed by `sync_openmetadata` (`trigger_rule="all_done"`) after `audit_wap` or Trino Profiler detects failures/anomalies. | Soft warnings allow `publish_wap` to proceed; failures/anomalies open an Incident in OpenMetadata (`http://localhost:8585`). | [3.4](#34-silver--gold-soft-threshold-breach-warning--exit-0) |
-| **`Freshness SLO missed (<dag_id>)`** (`airflow-freshness-slo`) | `CRITICAL` *(or `WARNING` if tiered)* | Airflow `DeadlineAlert` (`DAGRUN_QUEUED_AT + 15m` budget for the 75m hourly SLO) passes before the DAG run reaches `success`. | Alert only — running tasks are **not** cancelled; fires for slow, stuck, or failed-and-unrecovered runs. | [3.5](#35-freshness-slo-miss-deadlinealert) |
+| **`WAP audit failed (<layer>)`** (`airflow-om-gate`) | `CRITICAL` | One or more `DQGate.Blocking` (or untagged UI) OpenMetadata tests failed (`exit 1`, **no retry**) or returned inconclusive (`exit 2`). | `publish_wap` blocked; live Iceberg `main` stays untouched; failed data remains on `audit_<run_id>` and `check_pending_branch` blocks subsequent runs until resolved or discarded via `wap_discard_branch`. | [3.3](#33-silver--gold-wap-audit-failure-critical--exit-1) |
+| **`OpenMetadata Data Quality / Contract Alert`** (`openmetadata` via Discord `/slack`) | `WARNING` / `CRITICAL` | Fired in real time when OpenMetadata `audit_om` Blocking tests or post-publish Warning DQ pipelines (`{layer}_{table}_dq_pipeline`) fail/abort, or Trino Profiler detects anomalies. | Post-publish `DQGate.Warning` failures alert & open an Incident in OpenMetadata (`http://localhost:8585`) without blocking `publish_wap`; pre-publish `DQGate.Blocking` failures block publish. | [3.4](#34-silver--gold-soft-threshold-breach-warning--exit-0) |
+| **`Freshness SLO missed (<dag_id>)`** (`airflow-freshness-slo`) | `CRITICAL` *(or `WARNING` if tiered)* | Airflow `DeadlineAlert` (`DAGRUN_QUEUED_AT + 30m` budget for the 75m hourly SLO) passes before the DAG run reaches `success`. | Alert only — running tasks are **not** cancelled; fires for slow, stuck, or failed-and-unrecovered runs. | [3.5](#35-freshness-slo-miss-deadlinealert) |
 
 ---
 
@@ -84,7 +84,7 @@ Choose the path that matches the root cause:
 2. **Verify recovery:**
    - `bronze_odoo_ingestion.load_<table>` exits `0` with log line `Schema contract passed for iceberg.bronze.<table>`.
    - No new rows are added to `iceberg.quarantine.bronze_dead_letter` for the replayed `run_id`.
-   - Airflow Assets (or `iceberg.observability.pipeline_batch_metrics`) show fresh Bronze, Silver, and Gold rows for the recovered batch.
+   - Trino queries on `iceberg.bronze.*`, `iceberg.silver.*`, and `iceberg.gold.*` (and OpenMetadata UI) show fresh rows for the recovered batch.
 
 ---
 
@@ -122,109 +122,110 @@ No immediate outage; handle follow-up based on the drift case:
     ```
 - **Missing column (`Null-Filled Columns`, when `missing_columns: "evolve"` is enabled):**
   - Confirm whether the column was intentionally deprecated in Odoo or dropped by mistake.
-  - Check whether any Silver/Gold model or dbt `not_null` SLO test reads that column (null-filled values will fail downstream `not_null` checks in [Playbook 3.3](#33-silver--gold-wap-audit-failure-critical--exit-1) if it is a required key).
+  - Check whether any Silver/Gold model or OpenMetadata `not_null` Blocking test reads that column (null-filled values will fail downstream `not_null` checks in [Playbook 3.3](#33-silver--gold-wap-audit-failure-critical--exit-1) if it is a required key).
   - If permanently retired, remove it from downstream Silver/Gold models and optionally drop it from `iceberg.bronze.<table>` once no longer needed.
 - **Data type change (`data_type: "evolve"`, future):**
   - If enabled in the future via a variant column (e.g. `<col>_v2`), verify the new variant column populated cleanly and update downstream Silver models to coalesce/cast from the new column.
 
 #### 3. Verify
-- On the next hourly run (once any unintended drift is reverted or accepted), `bronze_odoo_ingestion.load_<table>` logs `Schema contract passed for iceberg.bronze.<table> (no schema drift)` — or, for an accepted `missing_columns: "evolve"`, confirm Silver/Gold `audit_wap` passes with no `not_null` failures.
+- On the next hourly run (once any unintended drift is reverted or accepted), `bronze_odoo_ingestion.load_<table>` logs `Schema contract passed for iceberg.bronze.<table> (no schema drift)` — or, for an accepted `missing_columns: "evolve"`, confirm Silver/Gold `audit_om` passes with no `not_null` failures.
 
 ---
 
-### 3.3 Silver / Gold WAP Audit Failure (`CRITICAL` — exit 1)
+### 3.3 Silver / Gold WAP Audit Failure (`CRITICAL` — exit 1 or 2)
 
-**Trigger:** Discord alert **`WAP audit failed (<layer>)`** (`airflow-dbt-wap`). Airflow task `<layer>_wap.audit_wap` fails immediately with `exit code 1` (no retry), blocking `publish_wap` and downstream tasks. Live Iceberg `main` remains untouched while the staged bad batch stays isolated on branch `audit_<sanitized_run_id>`.
+**Trigger:** Discord alert **`WAP audit failed (<layer>)`** (`airflow-om-gate`). Airflow task `<layer>_wap.audit_om` fails with `exit code 1` (no retry on `DQGate.Blocking` failure) or `exit code 2` (inconclusive — OpenMetadata/Trino error, `Aborted`, or stale test result), blocking `publish_wap` and downstream tasks. Live Iceberg `main` remains untouched while the staged bad batch stays isolated on branch `audit_<sanitized_run_id>`. Subsequent scheduled runs stop at `check_pending_branch` until resolved.
 
 #### 1. Diagnose
-1. **Read the Discord alert** and note `Layer`, `Run ID`, `Audit Branch` (`audit_<sanitized_run_id>`), and `Failed Tests` (exact test names + breached row counts).
-2. **Inspect the dbt audit artifact and compiled failing SQL** inside `lakehouse-platform-airflow-scheduler-1` (or open `audit_wap` logs in Airflow UI at `http://localhost:8082`):
+1. **Read the Discord alert** and note `Layer`, `Run ID`, `Audit Branch` (`audit_<sanitized_run_id>`), and `Blocked Tests (OpenMetadata)` / `Inconclusive Checks`.
+2. **Inspect the OpenMetadata WAP gate verdict & logs** in Airflow UI (`http://localhost:8082` → `audit_om` logs) or OpenMetadata UI (`http://localhost:8585` → `iceberg.wap_<layer>.<table>` → **Data Quality**):
    ```powershell
-   docker exec lakehouse-platform-airflow-scheduler-1 cat "/tmp/dbt/audit_wap/<dag_id>/<task_id>/<run_id>/<try_number>/run_results.json"
+   docker exec lakehouse-platform-airflow-scheduler-1 cat "/tmp/om_gate/<dag_id>/<task_id>/<run_id>/<try_number>/verdict.json"
    ```
-   *(Compiled SQL for each failing test is stored alongside `run_results.json` under `.../compiled/lakehouse/`.)*
-3. **Inspect the bad rows directly on the isolated WAP branch** in Trino (`https://localhost:8443`) without impacting live `main`:
+3. **Inspect the bad rows directly on the isolated WAP branch** in Trino (`https://localhost:8443`) via `platform_admin` without impacting live `main`:
    ```sql
    SELECT *
-   FROM iceberg.<layer>.<table> FOR VERSION AS OF '<audit_branch>'
+   FROM iceberg.wap_<layer>.<table>
    LIMIT 20;
    ```
-   *(Run the compiled failing test SQL against `FOR VERSION AS OF '<audit_branch>'` to see exact failing keys and `failure_reason` values — e.g., `assert_sale_order_line_validity`, `assert_dim_customer_scd2_integrity`, `assert_fact_sales_amounts`.)*
+   *(Or query `FROM iceberg.<layer>.<table> FOR VERSION AS OF '<audit_branch>'` using the inline SQL under `schema[].quality` in `contracts/<layer>/<table>.odcs.yaml`.)*
 
 #### 2. Resolve
 Choose the path matching the root cause:
-- **Path A — Bad upstream source data:**
-  - Fix or clean the corrupt record in `odoo_db` (or handle/filter the edge case in the Silver dbt model if source cannot be modified immediately).
-- **Path B — dbt transformation bug:**
-  - Fix the model under `dbt/models/<layer>/` and validate locally with `dbt compile --select path:models/<layer>`.
-- **Path C — Outdated / overly strict SLO rule:**
-  - Update the test under `dbt/tests/<layer>/` or `dbt/models/<layer>/_<layer>__models.yml` only if business semantics intentionally changed, and keep the Pipeline SLOs doc in sync.
+- **Path A — Fix data directly on the isolated WAP branch (or in `odoo_db`):**
+  - Patch bad records on `audit_<sanitized_run_id>` via Spark Thrift (`SET spark.wap.branch = <audit_branch>; UPDATE ...`) or fix upstream `odoo_db`.
+- **Path B — Rule changed / too strict:**
+  - Edit the test case directly in OpenMetadata UI (preserved by `om_sync.py`) and mirror the update inline in `contracts/<layer>/*.odcs.yaml` in Git.
+- **Path C — Discard the failed batch:**
+  - Trigger DAG `wap_discard_branch` with parameter `branch=<audit_branch>` (drops the unmerged branch without touching `main`; Bronze still retains raw data).
 
 #### 3. Recover & Verify
-1. **Replay the failed (or target earlier) hour:** Run a targeted Airflow **Backfill** (Airflow UI → **Backfill**, or `airflow backfill create` in [Section 4.1](#41-manual-run-backfill--replay)) for that specific hour (`--reprocess-behavior failed`, or `completed` if replaying an earlier already-succeeded hour after a source fix).
-   > **Airflow 3.3.2 note:** Do **not** use **Clear Task** in the UI on DAGs with `DeadlineReference.DAGRUN_QUEUED_AT` (triggers a known Airflow 3.3.2 `TypeError` during deadline recalculation). Always replay via **Backfill** or trigger a fresh DAG run instead.
+1. **Re-audit and publish:** After Path A or B, re-run `audit_om` (or trigger a fresh targeted Backfill after discarding the stale branch via `wap_discard_branch`).
 2. **Verify recovery:**
-   - `<layer>_wap.audit_wap` exits `0` (`PASS`), `publish_wap` fast-forwards `main` and drops the new run's branch, and `emit_*_asset` succeeds.
-   - Live `iceberg.<layer>.<table>` reflects the corrected data.
-3. **Clean up the failed orphan branch:** Once triage is finished, drop the failed run's leftover `<audit_branch>` using [Section 4.2](#42-iceberg-rollback--branch-cleanup) so unused snapshots do not accumulate.
+   - `<layer>_wap.audit_om` exits `0` (`ALLOW PUBLISH`) and `publish_wap` fast-forwards `main` -> `audit_<run_id>`.
+   - `check_pending_branch` passes on the next hourly run.
 
 ---
 
 ### 3.4 Silver / Gold Soft-Threshold Breach (`WARNING` — exit 0)
 
-**Trigger:** Discord alert **`WAP audit soft warning (<layer>)`** (`airflow-dbt-wap`), fired by `audit_wap`'s `on_success_callback`. Because soft SLO tests use `severity='warn'`, `dbt test` still exits `0` and **`publish_wap` proceeds to fast-forward `main`** (and drops the WAP branch).
+**Trigger:** An OpenMetadata test case tagged `DQGate.Warning` fails on a published table (`iceberg.<layer>.*`) during a per-table OpenMetadata Data Quality pipeline run (`{layer}_{table}_dq_pipeline`, initialized by `scripts/init_openmetadata_warning_pipeline.py`) — or on a custom UI-added `DQGate.Warning` test during `audit_om`. Because Warning tests are non-blocking, **`publish_wap` still fast-forwards `main`**, while OpenMetadata triggers a real-time Discord (`/slack`) alert & Incident.
 
 #### 1. Diagnose
-1. **Read the Discord alert** (`Layer`, `Run ID`, `Summary`, `Warned Tests`) to identify which soft SLO breached.
-2. **Check `run_results.json` or Airflow `audit_wap` logs** for the warning message and compiled SQL path:
-   ```powershell
-   docker exec lakehouse-platform-airflow-scheduler-1 cat "/tmp/dbt/audit_wap/<dag_id>/<task_id>/<run_id>/<try_number>/run_results.json"
-   ```
-3. **Inspect the flagged rows or summary metrics on live `main`** in Trino (`https://localhost:8443`) or Spark by running the compiled test query (since the batch was already published to `main`, no `FOR VERSION AS OF` branch clause is needed).
+1. **Inspect OpenMetadata UI (`http://localhost:8585` → `iceberg.<layer>.<table>` → Data Observability → Data Quality)** (or `audit_om` logs for custom WAP-view Warning tests) to identify which `DQGate.Warning` test failed.
+2. **Inspect the flagged rows on live `main` (`iceberg.<layer>.<table>`)** in Trino (`https://localhost:8443`) using the inline SQL rule in `contracts/<layer>/<table>.odcs.yaml`.
 
 #### 2. Triage & Action
 No immediate pipeline blockage; decide the appropriate follow-up:
-- **Expected / benign edge case:** Acknowledge — no backfill needed.
+- **Expected / benign edge case:** Acknowledge the Incident in OpenMetadata UI — no backfill needed.
 - **High unknown key fallback rate (`>= 5%` on `fact_*`):** Check whether older master records (`res_partner`, `product_product`, `product_template`) were never ingested into Bronze/Silver; run a targeted master-data backfill if needed ([Section 4.1](#41-manual-run-backfill--replay)).
 - **Real upstream data quality issue:** Escalate to the Odoo data owner; replay the affected window only after source data is corrected.
-- **Consistently noisy threshold:** If the true business baseline differs from the initial SLO, adjust the threshold in `dbt/tests/<layer>/<test>.sql` and update the Pipeline SLOs doc.
+- **Consistently noisy threshold:** Adjust the threshold in OpenMetadata UI and mirror the inline SQL update under `schema[].quality` in `contracts/<layer>/<table>.odcs.yaml` in Git.
 
 #### 3. Verify
-- Confirm the next hourly batch logs `[alerts] WAP audit (<layer>) passed with 0 soft warnings` (no repeat Discord `WARNING` alerts) — or, after a targeted fix/backfill, run `dbt test --select <test_name>` and verify `PASS`.
+- Confirm the next hourly batch and per-table Warning DQ pipeline pass all `DQGate.Warning` tests cleanly in OpenMetadata UI.
 
 ---
 
 ### 3.5 Freshness SLO Miss (`DeadlineAlert`)
 
-**Trigger:** Discord alert **`Freshness SLO missed (<dag_id>)`** (`airflow-freshness-slo`), fired via Airflow `DeadlineAlert` (`SyncCallback` → `utils.alerts.on_freshness_deadline_missed`) when a DAG run fails to reach `success` within its post-interval budget (`DAGRUN_QUEUED_AT + 15m` for the 75m hourly SLO). Running tasks are **not** cancelled.
+**Trigger:** Discord alert **`Freshness SLO missed (<dag_id>)`** (`airflow-freshness-slo`), fired via Airflow `DeadlineAlert` (`SyncCallback` → `utils.alerts.on_freshness_deadline_missed`) when a DAG run fails to reach `success` within its post-interval budget (`DAGRUN_QUEUED_AT + 30m` for the 75m hourly SLO). Running tasks are **not** cancelled.
 
 #### 1. Diagnose
 1. **Read `Run State` in the Discord alert** to immediately narrow the cause:
    - **`failed`:** An upstream task already failed and wasn't recovered before the deadline — follow [Playbook 3.1](#31-bronze-schema-contract-violation-critical--exit-42) or [3.3](#33-silver--gold-wap-audit-failure-critical--exit-1) (or inspect the Airflow task log for other task failures).
    - **`queued`:** The run waited in queue behind an earlier active run (`max_active_runs=1`), saturated `AIRFLOW__CORE__PARALLELISM` (`2`), or a stalled scheduler/Postgres DB.
    - **`running`:** A task is slow or hung — open Airflow UI (`http://localhost:8082`) → **Gantt** view for `Run ID` to pinpoint the bottleneck task.
-2. **Inspect compute & metrics to separate slow Spark execution from upstream lag:**
+2. **Inspect compute & freshness state to separate slow Spark execution from upstream lag:**
    - For slow Bronze loads: inspect Live Driver (`http://localhost:4040`) or Spark History (`http://localhost:18080`) for stage skew, shuffle spill, or waiting executors on Spark Master (`http://localhost:8081`).
-   - Query `iceberg.observability.pipeline_batch_metrics` via Trino (`https://localhost:8443`) or Spark to compare `duration_seconds`, `batch_finished_at`, `table_max_event_ts`, and `freshness_lag_seconds`:
+   - Query live Bronze/Silver/Gold freshness and latest committed snapshots via Trino (`https://localhost:8443`) or OpenMetadata Profiler:
      ```sql
      SELECT
-         layer,
-         target_table,
-         run_id,
-         batch_finished_at,
-         duration_seconds,
-         rows_affected,
-         table_max_event_ts,
-         freshness_lag_seconds
-     FROM iceberg.observability.pipeline_batch_metrics
-     ORDER BY batch_finished_at DESC
-     LIMIT 15;
+         'bronze.sale_order' AS layer_table,
+         COUNT(*) AS total_rows,
+         MAX(_processing_time) AS latest_processing_time,
+         MAX(write_date) AS max_write_date
+     FROM iceberg.bronze.sale_order
+     UNION ALL
+     SELECT
+         'silver.sale_order',
+         COUNT(*),
+         MAX(_processing_time),
+         MAX(write_date)
+     FROM iceberg.silver.sale_order
+     UNION ALL
+     SELECT
+         'gold.fact_sales',
+         COUNT(*),
+         MAX(source_processing_time),
+         MAX(write_date)
+     FROM iceberg.gold.fact_sales;
      ```
 
 #### 2. Recover & Verify
 1. **If the run is still progressing cleanly:** Let it complete (WAP and idempotent Bronze writes keep partial runs safe).
 2. **If a task is genuinely hung/deadlocked:** Mark the stuck DAG run as `failed` in Airflow UI, resolve the underlying bottleneck (e.g., restart the stalled Spark/service container via Docker), and run a targeted **Backfill** ([Section 4.1](#41-manual-run-backfill--replay)) for that failed/missed hourly interval (`--reprocess-behavior failed`).
-3. **Verify recovery:** Confirm the fresh DAG run completes `success` within the 15-minute budget (silently pruning its `DeadlineAlert`) and Airflow Assets / `pipeline_batch_metrics` show up-to-date `batch_finished_at` across Bronze, Silver, and Gold.
+3. **Verify recovery:** Confirm the fresh DAG run completes `success` within the 30-minute budget (silently pruning its `DeadlineAlert`).
 
 ---
 
@@ -283,7 +284,7 @@ docker exec `
   --profile lakehouse `
   --target dev
 ```
-Follow immediately with `dbt test --select path:models/gold` (using the same `-e` env vars and project/profile flags) to verify all Gold tests pass. *(Running dbt directly omits WAP branch isolation, `pipeline_batch_metrics`, and Airflow Asset emission — it writes straight to `main`. Prefer `--full-refresh` over incremental when running Gold outside a DAG so existing facts are also re-keyed against rebuilt SCD2 dimensions.)*
+Verify data quality after manual rebuild by running the OpenMetadata Test Suites on `wap_gold.*` (or triggering a normal `odoo_bronze_hourly` run). *(Running dbt directly omits WAP branch isolation — it writes straight to `main`. Prefer `--full-refresh` over incremental when running Gold outside a DAG so existing facts are also re-keyed against rebuilt SCD2 dimensions.)*
 
 ---
 
@@ -321,7 +322,7 @@ WHERE name = 'main';
 *(If rolling back a Silver table, also roll back or replay dependent Gold tables so cross-layer state stays aligned.)*
 
 #### 3. List & Drop Stale `audit_*` WAP Branches
-When `audit_wap` fails (`exit 1`), `publish_wap` is skipped and the isolated `audit_<sanitized_run_id>` branch remains for triage. Drop it once investigation is done:
+When `audit_om` fails (`exit 1` or `2`), `publish_wap` is skipped and the isolated `audit_<sanitized_run_id>` branch remains for triage. Drop it via DAG `wap_discard_branch` (recommended) or manually once investigation is done:
 ```sql
 -- List active branches on the table
 SELECT name, type, snapshot_id
@@ -334,7 +335,7 @@ ALTER TABLE iceberg.<layer>.<table> DROP BRANCH IF EXISTS `<audit_branch>`;
 
 ---
 
-### 4.3 Quarantine and Metrics Inspection
+### 4.3 Quarantine and Freshness Inspection
 
 Run these read-only queries in **Trino** (`https://localhost:8443`) or **Spark Thrift** (`localhost:10000`).
 
@@ -366,35 +367,20 @@ WHERE incident_id = '<incident_id>'
 LIMIT 20;
 ```
 
-#### 2. Inspect Batch Volume & Freshness Metrics (`iceberg.observability.pipeline_batch_metrics`)
+#### 2. Inspect Cross-Layer Freshness & Latest Iceberg Snapshots
 ```sql
--- Latest batch runs across Bronze, Silver, and Gold
-SELECT
-    layer,
-    target_table,
-    run_id,
-    _processing_time,
-    batch_finished_at,
-    ROUND(duration_seconds, 1) AS duration_s,
-    rows_affected,
-    target_row_count,
-    table_max_event_ts,
-    freshness_lag_seconds,
-    snapshot_id
-FROM iceberg.observability.pipeline_batch_metrics
-ORDER BY batch_finished_at DESC
-LIMIT 25;
+-- Compare latest batch timestamp and row counts across Bronze, Silver, and Gold
+SELECT 'bronze.sale_order' AS target_table, COUNT(*) AS row_count, MAX(_processing_time) AS latest_batch, MAX(write_date) AS max_write_date FROM iceberg.bronze.sale_order
+UNION ALL
+SELECT 'silver.sale_order', COUNT(*), MAX(_processing_time), MAX(write_date) FROM iceberg.silver.sale_order
+UNION ALL
+SELECT 'gold.fact_sales', COUNT(*), MAX(source_processing_time), MAX(write_date) FROM iceberg.gold.fact_sales
+UNION ALL
+SELECT 'gold.fact_product_sales', COUNT(*), MAX(source_processing_time), MAX(write_date) FROM iceberg.gold.fact_product_sales;
 
--- Cross-layer breakdown for a single DAG run (spot volume drops or missing layers)
-SELECT
-    layer,
-    target_table,
-    rows_affected,
-    target_row_count,
-    table_max_event_ts,
-    freshness_lag_seconds,
-    ROUND(duration_seconds, 1) AS duration_s
-FROM iceberg.observability.pipeline_batch_metrics
-WHERE run_id = '<run_id>'
-ORDER BY layer, target_table;
+-- Inspect recent Iceberg commits on a Gold table (Trino metadata table)
+SELECT committed_at, snapshot_id, operation, summary
+FROM iceberg.gold."fact_sales$snapshots"
+ORDER BY committed_at DESC
+LIMIT 10;
 ```
