@@ -52,8 +52,8 @@ schema:
 
       - name: order_number
         businessName: Order Number
-        logicalType: string
-        physicalType: string
+        logicalType: integer
+        physicalType: int
         description: Human-readable sales order number (e.g. S00144; from Odoo sale_order.name).
 
       - name: date_key
